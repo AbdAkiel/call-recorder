@@ -1,10 +1,12 @@
 package com.callrecorder.app
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.LocaleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.view.accessibility.AccessibilityManager
 import android.content.res.Configuration
 import android.media.MediaPlayer
 import android.net.Uri
@@ -86,6 +88,27 @@ class MainActivity : FragmentActivity() {
     private lateinit var lock: LockManager
     private lateinit var repo: RecordingRepository
     private lateinit var crypto: CryptoManager
+
+    // Whether the VoIP accessibility service is enabled right now.
+    // Refreshed on every resume, so the checklist tick appears as soon as
+    // the user turns it on in system settings.
+    private val voipEnabledState = mutableStateOf(false)
+
+    override fun onResume() {
+        super.onResume()
+        voipEnabledState.value = isVoipServiceEnabled()
+    }
+
+    /** True when our VoIP AccessibilityService is enabled in system settings. */
+    private fun isVoipServiceEnabled(): Boolean {
+        return try {
+            val am = getSystemService(ACCESSIBILITY_SERVICE) as AccessibilityManager
+            am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                .any { it.resolveInfo.serviceInfo.packageName == packageName }
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -522,7 +545,7 @@ class MainActivity : FragmentActivity() {
                             icon = Icons.Default.Call,
                             title = stringResource(R.string.setup_voip),
                             subtitle = stringResource(R.string.setup_voip_desc),
-                            done = false,
+                            done = voipEnabledState.value,
                             actionLabel = stringResource(R.string.btn_voip),
                             onAction = { openAccessibilitySettings() }
                         )
