@@ -58,6 +58,7 @@ import com.callrecorder.app.recording.RecordingRepository
 import com.callrecorder.app.recording.RecordingService
 import com.callrecorder.app.security.CryptoManager
 import com.callrecorder.app.security.LockManager
+import com.callrecorder.app.shizuku.ShizukuCapture
 import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.update.UpdateChecker
 import com.callrecorder.app.update.UpdateInfo
@@ -97,9 +98,38 @@ class MainActivity : FragmentActivity() {
     // the user turns it on in system settings.
     private val voipEnabledState = mutableStateOf(false)
 
+    // Shizuku status for the setup checklist (0 = not available,
+    // 1 = ready, 2 = running but the shell service could not bind).
+    // Refreshed on every resume; the check runs on a worker thread
+    // because binding the shell service can take a few seconds.
+    private val shizukuStatusState = mutableStateOf(ShizukuCapture.STATUS_UNAVAILABLE)
+
     override fun onResume() {
         super.onResume()
         voipEnabledState.value = isVoipServiceEnabled()
+        refreshShizukuStatus()
+    }
+
+    private fun refreshShizukuStatus() {
+        Thread {
+            val status = try {
+                ShizukuCapture.status(this)
+            } catch (_: Exception) {
+                ShizukuCapture.STATUS_UNAVAILABLE
+            }
+            runOnUiThread { shizukuStatusState.value = status }
+        }.start()
+    }
+
+    /** Open the Shizuku app so the user can start it (or install it). */
+    private fun openShizukuApp() {
+        try {
+            val intent = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+            if (intent != null) startActivity(intent)
+            else Toast.makeText(this, getString(R.string.shizuku_not_installed), Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, getString(R.string.shizuku_not_installed), Toast.LENGTH_LONG).show()
+        }
     }
 
     /** True when our VoIP AccessibilityService is enabled in system settings. */
@@ -308,6 +338,7 @@ class MainActivity : FragmentActivity() {
         var recordings by remember { mutableStateOf(repo.loadAll()) }
         var playingId by remember { mutableStateOf<String?>(null) }
         var showSettings by remember { mutableStateOf(false) }
+        var showShizukuGuide by remember { mutableStateOf(false) }
         var showDelete by remember { mutableStateOf<Recording?>(null) }
         var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
         var pendingUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
@@ -582,6 +613,24 @@ class MainActivity : FragmentActivity() {
                         )
                         Divider(color = SurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                         SetupRow(
+                            icon = Icons.Default.Hearing,
+                            title = stringResource(R.string.setup_shizuku),
+                            subtitle = stringResource(
+                                if (shizukuStatusState.value == ShizukuCapture.STATUS_READY) R.string.setup_shizuku_desc_ready
+                                else R.string.setup_shizuku_desc
+                            ),
+                            done = shizukuStatusState.value == ShizukuCapture.STATUS_READY,
+                            actionLabel = stringResource(R.string.btn_shizuku),
+                            onAction = {
+                                if (shizukuStatusState.value == ShizukuCapture.STATUS_READY) {
+                                    refreshShizukuStatus()
+                                } else {
+                                    showShizukuGuide = true
+                                }
+                            }
+                        )
+                        Divider(color = SurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                        SetupRow(
                             icon = Icons.Default.BatteryChargingFull,
                             title = stringResource(R.string.setup_battery),
                             subtitle = stringResource(R.string.setup_battery_desc),
@@ -663,6 +712,22 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             }
+        }
+
+        if (showShizukuGuide) {
+            AlertDialog(
+                onDismissRequest = { showShizukuGuide = false },
+                title = { Text(stringResource(R.string.shizuku_guide_title)) },
+                text = { Text(stringResource(R.string.shizuku_guide_text)) },
+                confirmButton = {
+                    TextButton(onClick = { showShizukuGuide = false; openShizukuApp() }) {
+                        Text(stringResource(R.string.shizuku_open), color = RecordRed)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showShizukuGuide = false }) { Text(stringResource(R.string.cancel)) }
+                }
+            )
         }
 
         pendingUpdate?.let { info ->
@@ -950,6 +1015,10 @@ class MainActivity : FragmentActivity() {
                 }
                 Text(
                     stringResource(R.string.settings_voip_hint),
+                    color = TextSecondary, style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    stringResource(R.string.settings_shizuku_hint),
                     color = TextSecondary, style = MaterialTheme.typography.bodySmall
                 )
             }

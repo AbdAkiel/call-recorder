@@ -75,6 +75,26 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- Shizuku: the provider through which the Shizuku app talks to
+             this app. Required for UserService binding; without it Shizuku
+             cannot start our shell service. -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- Two-sided recording via Shizuku: runs in the ADB shell process
+             (UID 2000). It is started only by Shizuku, never directly.
+             Shizuku creates its own process for it (named from the
+             processNameSuffix in the bind call), so no android:process
+             is declared here. -->
+        <service
+            android:name=".shizuku.ShellCaptureService"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="com.callrecorder.app.fileprovider"

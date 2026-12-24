@@ -9,30 +9,40 @@ import android.content.pm.ServiceInfo
 import android.content.Intent
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.R
 import com.callrecorder.app.security.CryptoManager
+import com.callrecorder.app.shizuku.ShizukuCapture
 import java.io.File
 import java.util.UUID
 
 /**
  * Foreground service that does the actual recording.
  *
- * Audio source order (first one that works wins — Android blocks VOICE_CALL
- * on many modern Samsung / Xiaomi devices, so we fall back gracefully).
- * The order depends on the call type, because the fallbacks behave
- * differently: VOICE_COMMUNICATION applies acoustic echo cancellation,
- * which deliberately removes the loudspeaker's output (the other party)
- * from the mic stream — so speakerphone can never work with it. MIC has
- * no echo cancellation, so with speakerphone on it hears the other party
- * through the speaker. Other recorder apps on this phone DO capture both
- * sides, so as a diagnostic experiment SIM calls also try the hidden
- * framework sources VOICE_DOWNLINK (3, the other party) and VOICE_UPLINK
- * (2, the owner's voice) — not in the public SDK, used here as raw ints.
- * Hence:
+ * Two capture paths, in order:
+ *  1. Shizuku (two-sided): the audio is captured in the ADB shell process
+ *     (UID 2000), which holds CAPTURE_AUDIO_OUTPUT /
+ *     CAPTURE_VOICE_COMMUNICATION_OUTPUT — the only way to hear the other
+ *     party on this phone. SIM = uplink + downlink stereo, VoIP =
+ *     microphone + playback capture. See [ShizukuCapture].
+ *  2. Mic fallback (one-sided): the MediaRecorder source loop below.
+ *     Android blocks VOICE_CALL on many modern Samsung / Xiaomi devices,
+ *     so we fall back gracefully. The order depends on the call type,
+ *     because the fallbacks behave differently: VOICE_COMMUNICATION
+ *     applies acoustic echo cancellation, which deliberately removes the
+ *     loudspeaker's output (the other party) from the mic stream — so
+ *     speakerphone can never work with it. MIC has no echo cancellation,
+ *     so with speakerphone on it hears the other party through the
+ *     speaker. Other recorder apps on this phone DO capture both sides,
+ *     so as a diagnostic experiment SIM calls also try the hidden
+ *     framework sources VOICE_DOWNLINK (3, the other party) and
+ *     VOICE_UPLINK (2, the owner's voice) — not in the public SDK, used
+ *     here as raw ints. Hence:
  *   SIM calls:  VOICE_CALL → VOICE_DOWNLINK → VOICE_UPLINK → MIC
  *                 → VOICE_COMMUNICATION
  *   VoIP calls: VOICE_CALL → VOICE_COMMUNICATION → MIC (VoIP is tuned
@@ -76,7 +86,7 @@ class RecordingService : Service() {
         fun start(context: Context, number: String?, type: String, display: String?) {
             // Already running in this process: hand the new call over directly.
             val running = instance
-            if (running != null && !isRecording) {
+            if (running != null && !isRecording && !running.startPending) {
                 running.number = number
                 running.type = type
                 running.display = display ?: (number ?: type)
@@ -135,6 +145,25 @@ class RecordingService : Service() {
     // only the microphone is captured, so the other side is heard only
     // over speakerphone.
     private var micFallback = false
+    // True when the shell (Shizuku) capture won the start: both sides are
+    // recorded, and stop() must finalize through Shizuku, not MediaRecorder.
+    private var shizukuCapture = false
+    // Capture mode name for the diagnostics log ("shizuku-sim",
+    // "shizuku-voip" or "mic").
+    private var captureMode = "mic"
+    // The start runs on a worker thread (the Shizuku bind can take a few
+    // seconds). startPending is true from the moment startRecording() is
+    // called until the capture has actually started; stopRequested is set
+    // when a stop arrives in that window, so the start thread finalizes
+    // the (very short) recording instead of losing it.
+    @Volatile var startPending = false
+        private set
+    @Volatile private var stopRequested = false
+
+    /** What was used to capture this recording, for the diagnostics log. */
+    private fun captureLabel(): String =
+        if (shizukuCapture) captureMode
+        else "${sourceName(audioSource)} ($audioSource)"
 
     private fun sourceName(source: Int): String = when (source) {
         MediaRecorder.AudioSource.VOICE_CALL -> "VOICE_CALL"
@@ -156,7 +185,7 @@ class RecordingService : Service() {
         try {
             when (intent?.action) {
                 ACTION_START -> {
-                    if (isRecording) return START_STICKY
+                    if (isRecording || startPending) return START_STICKY
                     number = intent.getStringExtra(EXTRA_NUMBER)
                     type = intent.getStringExtra(EXTRA_TYPE) ?: "SIM"
                     display = intent.getStringExtra(EXTRA_DISPLAY) ?: (number ?: type)
@@ -190,15 +219,47 @@ class RecordingService : Service() {
         }
         startedAt = System.currentTimeMillis()
         rawFile = File(CryptoManager(this).tempDir(), UUID.randomUUID().toString() + ".m4a")
+        startPending = true
+        stopRequested = false
+        // The Shizuku bind can take a few seconds and the shell capture
+        // start up to ~3 s. Never block the caller (CallReceiver / the
+        // VoIP service, both on the main thread) on it — an ANR there
+        // would kill the recording before it starts.
+        Thread({ startRecordingInBackground() }, "rec-start").start()
+    }
 
-        // Try sources in order until one starts without throwing.
-        // SIM calls try the hidden VOICE_DOWNLINK / VOICE_UPLINK sources
-        // first (after VOICE_CALL): other recorder apps capture both sides
-        // on this phone, and these are the sources they classically use.
-        // This build only proves which side each one captures — a
-        // recording may contain only one side. MIC stays before
-        // VOICE_COMMUNICATION (echo cancellation strips the speaker from
-        // it); VoIP keeps VOICE_COMMUNICATION second.
+    /**
+     * Tries Shizuku two-sided capture first; falls back to the mic-side
+     * MediaRecorder loop when Shizuku is not running or the shell
+     * capture fails. Runs on a worker thread.
+     */
+    private fun startRecordingInBackground() {
+        val raw = rawFile ?: run { startPending = false; stopSelf(); return }
+        // 1) Shizuku (two-sided) — only when the shell service is reachable.
+        val mode = if (type == "SIM") ShizukuCapture.MODE_SIM else ShizukuCapture.MODE_VOIP
+        when (val result = ShizukuCapture.start(raw, mode)) {
+            is ShizukuCapture.StartResult.Ok -> {
+                shizukuCapture = true
+                captureMode = ShizukuCapture.modeName(result.mode)
+                Diagnostics.log(this, "start", "recording $type call, source $captureMode (two-sided)")
+                finishStart()
+                return
+            }
+            is ShizukuCapture.StartResult.Failed -> {
+                Diagnostics.log(
+                    this, "start",
+                    "shizuku ${ShizukuCapture.modeName(mode)} failed (${result.errorCode}): ${result.detail} — falling back to mic"
+                )
+            }
+        }
+        // 2) Mic fallback: try sources in order until one starts without
+        // throwing. SIM calls try the hidden VOICE_DOWNLINK / VOICE_UPLINK
+        // sources first (after VOICE_CALL): other recorder apps capture
+        // both sides on this phone, and these are the sources they
+        // classically use. This build only proves which side each one
+        // captures — a recording may contain only one side. MIC stays
+        // before VOICE_COMMUNICATION (echo cancellation strips the
+        // speaker from it); VoIP keeps VOICE_COMMUNICATION second.
         val sources = if (type == "SIM") {
             listOf(
                 MediaRecorder.AudioSource.VOICE_CALL,
@@ -228,7 +289,7 @@ class RecordingService : Service() {
                 rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 rec.setAudioEncodingBitRate(128_000)
                 rec.setAudioSamplingRate(44100)
-                rec.setOutputFile(rawFile!!.absolutePath)
+                rec.setOutputFile(raw.absolutePath)
                 rec.prepare()
                 rec.start()
                 recorder = rec
@@ -243,6 +304,7 @@ class RecordingService : Service() {
         }
         if (!started) {
             Diagnostics.log(this, "start", "FAILED all audio sources for $type call")
+            startPending = false
             stopSelf()
             return
         }
@@ -253,9 +315,35 @@ class RecordingService : Service() {
             micFallback = true
             updateNotification()
         }
+        finishStart()
+    }
+
+    /**
+     * Common tail of both start paths: mark the recording as running.
+     * If a stop arrived while the start was still in progress, finalize
+     * the (very short) recording right away instead of losing it.
+     */
+    @Synchronized
+    private fun finishStart() {
+        startPending = false
         isRecording = true
         currentNumber = number
         currentType = type
+        if (stopRequested) {
+            stopRequested = false
+            stopRecordingInner()
+        }
+    }
+
+    /** Toasts must be posted to the main thread: stopRecordingInner can
+     * run on the start worker thread (see finishStart). */
+    private fun showToast(resId: Int, duration: Int) {
+        Handler(Looper.getMainLooper()).post {
+            try {
+                Toast.makeText(this, getString(resId), duration).show()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun stopRecording() {
@@ -268,15 +356,35 @@ class RecordingService : Service() {
         }
     }
 
+    @Synchronized
     private fun stopRecordingInner() {
         if (!isRecording) {
+            // A call that ended before the start thread finished: do not
+            // stop the service now — the start thread finalizes the (very
+            // short) recording as soon as the capture has started.
+            if (startPending) {
+                stopRequested = true
+                return
+            }
             stopSelf()
             return
         }
         val duration = System.currentTimeMillis() - startedAt
-        try { recorder?.stop() } catch (_: Exception) {}
-        try { recorder?.release() } catch (_: Exception) {}
-        recorder = null
+        if (shizukuCapture) {
+            // Finalize the file in the shell process first: only then is
+            // the .m4a complete and ready to encrypt.
+            val bytes = ShizukuCapture.stop()
+            val shellStatus = ShizukuCapture.shellStatus()
+            Diagnostics.log(
+                this, "stop",
+                "shizuku $captureMode stopped, bytes=$bytes" +
+                    if (shellStatus != null) ", $shellStatus" else ""
+            )
+        } else {
+            try { recorder?.stop() } catch (_: Exception) {}
+            try { recorder?.release() } catch (_: Exception) {}
+            recorder = null
+        }
         isRecording = false
         currentNumber = null
         currentType = null
@@ -302,22 +410,26 @@ class RecordingService : Service() {
                     )
                 )
                 val count = try { RecordingRepository(this).loadAll().size } catch (_: Exception) { -1 }
-                Diagnostics.log(this, "stop", "saved $type recording, ${duration}ms, raw=${rawSize}B, repo=$count, source ${sourceName(audioSource)} ($audioSource)")
-                Toast.makeText(this, getString(R.string.toast_rec_saved), Toast.LENGTH_SHORT).show()
+                Diagnostics.log(this, "stop", "saved $type recording, ${duration}ms, raw=${rawSize}B, repo=$count, source ${captureLabel()}")
+                showToast(R.string.toast_rec_saved, Toast.LENGTH_SHORT)
             } else {
                 // The old log printed "saved" even when encryption failed,
                 // which hid the real failure. Never claim a save that did
                 // not happen.
-                Diagnostics.log(this, "stop", "ENCRYPT FAILED $type recording, ${duration}ms, raw=${rawSize}B, source ${sourceName(audioSource)} ($audioSource)")
-                Toast.makeText(this, getString(R.string.toast_rec_failed), Toast.LENGTH_LONG).show()
+                Diagnostics.log(this, "stop", "ENCRYPT FAILED $type recording, ${duration}ms, raw=${rawSize}B, source ${captureLabel()}")
+                showToast(R.string.toast_rec_failed, Toast.LENGTH_LONG)
             }
         } else {
             raw?.delete()
-            Diagnostics.log(this, "stop", "discarded $type recording, ${duration}ms, source ${sourceName(audioSource)} ($audioSource)")
+            Diagnostics.log(this, "stop", "discarded $type recording, ${duration}ms, source ${captureLabel()}")
         }
         rawFile = null
         audioSource = 0
+        shizukuCapture = false
+        captureMode = "mic"
         micFallback = false
+        startPending = false
+        stopRequested = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -350,7 +462,7 @@ class RecordingService : Service() {
     }
 
     override fun onDestroy() {
-        if (isRecording) stopRecording()
+        if (isRecording || startPending) stopRecording()
         if (instance === this) instance = null
         super.onDestroy()
     }

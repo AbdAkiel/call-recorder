@@ -29,6 +29,15 @@
     <string name="setup_voip_desc">WhatsApp- und Telegram-Anrufe aufnehmen</string>
     <string name="setup_battery">Im Hintergrund laufen</string>
     <string name="setup_battery_desc">Akku-Ausnahme erlauben, damit die Aufnahme nie stoppt</string>
+    <string name="setup_shizuku">Beidseitige Aufnahme (Shizuku)</string>
+    <string name="setup_shizuku_desc">Beide Seiten des Anrufs aufnehmen — Shizuku-App muss laufen</string>
+    <string name="setup_shizuku_desc_ready">Shizuku läuft — beide Seiten werden aufgenommen</string>
+    <string name="btn_shizuku">Shizuku</string>
+    <string name="shizuku_guide_title">Shizuku für beidseitige Aufnahme starten</string>
+    <string name="shizuku_guide_text">1. Öffne die Shizuku-App.\n2. Tippe auf „Start“ und folge den Schritten (drahtloses Debugging oder einmal per PC).\n3. Erlaube den Anruf-Rekorder, wenn Shizuku fragt.\n4. Komm hierher zurück — der Haken erscheint, sobald Shizuku läuft.\n\nOhne Shizuku werden Anrufe weiterhin aufgenommen, aber nur deine Seite des Gesprächs.</string>
+    <string name="shizuku_open">Shizuku öffnen</string>
+    <string name="shizuku_not_installed">Shizuku ist auf diesem Telefon nicht installiert</string>
+    <string name="settings_shizuku_hint">Beidseitige Aufnahme braucht die laufende Shizuku-App. Starte Shizuku einmal (drahtloses Debugging oder PC), erlaube den Anruf-Rekorder, und beide Seiten jedes Anrufs werden aufgenommen.</string>
     <string name="setup_done">Fertig</string>
 
     <string name="recordings_title">Aufnahmen</string>
