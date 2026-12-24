@@ -52,9 +52,9 @@ object AdbShellCapture {
 
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val CONNECT_TIMEOUT_CALL_MS = 6_000
-    private const val SHELL_READY_TIMEOUT_MS = 5_000
+    private const val SHELL_READY_TIMEOUT_MS = 5_000L
     private const val AUDIO_SOCKET_TIMEOUT_MS = 5_000
-    private const val STOP_TIMEOUT_MS = 10_000
+    private const val STOP_TIMEOUT_MS = 10_000L
 
     const val ERR_NOT_PAIRED = -21
     const val ERR_CONNECT = -22
