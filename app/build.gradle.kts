@@ -12,6 +12,12 @@ android {
         // Needed: the updater code reads BuildConfig.VERSION_CODE / VERSION_NAME.
         // AGP 8.5+ does not generate BuildConfig unless this is enabled.
         buildConfig = true
+        // Needed: IShellCapture.aidl is compiled into the IShellCapture
+        // Stub used by the Shizuku shell service. AGP 8+ disables AIDL
+        // compilation by default (aidl defaults to false), so without
+        // this the .aidl file is silently ignored and no stub is
+        // generated — run #32 failed on exactly that.
+        aidl = true
     }
 
     defaultConfig {
