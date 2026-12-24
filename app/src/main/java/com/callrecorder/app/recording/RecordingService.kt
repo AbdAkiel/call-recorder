@@ -145,8 +145,9 @@ class RecordingService : Service() {
         )
         var started = false
         for (source in sources) {
+            var rec: MediaRecorder? = null
             try {
-                val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     MediaRecorder(this)
                 } else {
                     @Suppress("DEPRECATION") MediaRecorder()
@@ -164,7 +165,7 @@ class RecordingService : Service() {
                 break
             } catch (e: Exception) {
                 // Release the recorder that just failed, not the (null) field.
-                try { rec.release() } catch (_: Exception) {}
+                try { rec?.release() } catch (_: Exception) {}
                 Diagnostics.log(this, "start", "source $source failed: ${e.javaClass.simpleName}")
             }
         }

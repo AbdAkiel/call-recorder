@@ -216,6 +216,26 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun shareDiagnostics() {
+        val f = Diagnostics.file(this)
+        if (!f.exists() || f.length() == 0L) {
+            Toast.makeText(this, getString(R.string.diag_empty), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = FileProvider.getUriForFile(
+            this, "com.callrecorder.app.fileprovider", f
+        )
+        startActivity(
+            Intent.createChooser(
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }, getString(R.string.diag_share)
+            )
+        )
+    }
+
     private fun showBiometric(onSuccess: () -> Unit) {
         val prompt = BiometricPrompt(
             this,
@@ -299,26 +319,6 @@ class MainActivity : FragmentActivity() {
             } catch (_: Exception) {
                 Toast.makeText(this, getString(R.string.toast_play_fail), Toast.LENGTH_SHORT).show()
             }
-        }
-
-        fun shareDiagnostics() {
-            val f = Diagnostics.file(this)
-            if (!f.exists() || f.length() == 0L) {
-                Toast.makeText(this, getString(R.string.diag_empty), Toast.LENGTH_SHORT).show()
-                return
-            }
-            val uri = FileProvider.getUriForFile(
-                this, "com.callrecorder.app.fileprovider", f
-            )
-            startActivity(
-                Intent.createChooser(
-                    Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }, getString(R.string.diag_share)
-                )
-            )
         }
 
         fun share(rec: Recording) {
