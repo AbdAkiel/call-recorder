@@ -28,8 +28,13 @@ import java.util.UUID
  * which deliberately removes the loudspeaker's output (the other party)
  * from the mic stream — so speakerphone can never work with it. MIC has
  * no echo cancellation, so with speakerphone on it hears the other party
- * through the speaker. Hence:
- *   SIM calls:  VOICE_CALL → MIC → VOICE_COMMUNICATION
+ * through the speaker. Other recorder apps on this phone DO capture both
+ * sides, so as a diagnostic experiment SIM calls also try the hidden
+ * framework sources VOICE_DOWNLINK (3, the other party) and VOICE_UPLINK
+ * (2, the owner's voice) — not in the public SDK, used here as raw ints.
+ * Hence:
+ *   SIM calls:  VOICE_CALL → VOICE_DOWNLINK → VOICE_UPLINK → MIC
+ *                 → VOICE_COMMUNICATION
  *   VoIP calls: VOICE_CALL → VOICE_COMMUNICATION → MIC (VoIP is tuned
  *                 for VOICE_COMMUNICATION, and speakerphone is not the
  *                 way those calls are normally heard)
@@ -49,6 +54,11 @@ class RecordingService : Service() {
 
         private const val CHANNEL_ID = "recording_service"
         private const val NOTIF_ID = 1001
+
+        // Hidden MediaRecorder audio sources (framework constants, not in
+        // the public SDK): VOICE_UPLINK = 2, VOICE_DOWNLINK = 3.
+        private const val VOICE_UPLINK = 2
+        private const val VOICE_DOWNLINK = 3
 
         @Volatile var isRecording = false
             private set
@@ -128,6 +138,8 @@ class RecordingService : Service() {
 
     private fun sourceName(source: Int): String = when (source) {
         MediaRecorder.AudioSource.VOICE_CALL -> "VOICE_CALL"
+        VOICE_DOWNLINK -> "VOICE_DOWNLINK"
+        VOICE_UPLINK -> "VOICE_UPLINK"
         MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
         MediaRecorder.AudioSource.MIC -> "MIC"
         else -> "UNKNOWN"
@@ -180,14 +192,18 @@ class RecordingService : Service() {
         rawFile = File(CryptoManager(this).tempDir(), UUID.randomUUID().toString() + ".m4a")
 
         // Try sources in order until one starts without throwing.
-        // SIM calls try MIC before VOICE_COMMUNICATION: VOICE_COMMUNICATION
-        // applies echo cancellation that strips the loudspeaker (the other
-        // party) from the mic stream, so speakerphone can never work with
-        // it; MIC has no echo cancellation and hears the other party
-        // through the speaker. VoIP keeps VOICE_COMMUNICATION second.
+        // SIM calls try the hidden VOICE_DOWNLINK / VOICE_UPLINK sources
+        // first (after VOICE_CALL): other recorder apps capture both sides
+        // on this phone, and these are the sources they classically use.
+        // This build only proves which side each one captures — a
+        // recording may contain only one side. MIC stays before
+        // VOICE_COMMUNICATION (echo cancellation strips the speaker from
+        // it); VoIP keeps VOICE_COMMUNICATION second.
         val sources = if (type == "SIM") {
             listOf(
                 MediaRecorder.AudioSource.VOICE_CALL,
+                VOICE_DOWNLINK,
+                VOICE_UPLINK,
                 MediaRecorder.AudioSource.MIC,
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION
             )
