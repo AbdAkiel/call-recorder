@@ -127,6 +127,19 @@ class MainActivity : FragmentActivity() {
         repo = RecordingRepository(this)
         crypto = CryptoManager(this)
         repo.pruneOlderThan(lock.autoDeleteDays)
+        // Recover raw recordings left behind by a failed save (e.g. the
+        // encryption step failed at the end of a call). Once per launch,
+        // in the background, so startup is never blocked.
+        Thread {
+            try {
+                val recovered = repo.recoverOrphanedRecordings()
+                if (recovered > 0) {
+                    Diagnostics.log(this, "recover", "recovered $recovered orphaned recording(s) from failed saves")
+                }
+            } catch (e: Exception) {
+                Diagnostics.log(this, "recover", "orphan sweep failed (${e.javaClass.simpleName}: ${e.message})")
+            }
+        }.start()
         applySavedLanguage()
 
         setContent {

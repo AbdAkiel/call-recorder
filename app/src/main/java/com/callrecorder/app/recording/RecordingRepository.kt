@@ -1,6 +1,7 @@
 package com.callrecorder.app.recording
 
 import android.content.Context
+import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.security.CryptoManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,7 +34,7 @@ data class Recording(
  * backed up) and is itself AES-256-GCM encrypted via CryptoManager.
  * Audio files are stored as <uuid>.enc in filesDir/recordings/.
  */
-class RecordingRepository(context: Context) {
+class RecordingRepository(private val context: Context) {
 
     private val crypto = CryptoManager(context)
     private val metaFile = File(context.filesDir, "recordings_meta.enc")
@@ -73,6 +74,59 @@ class RecordingRepository(context: Context) {
     fun audioFile(rec: Recording): File = File(crypto.recordingsDir(), rec.fileName)
 
     fun newFileName(): String = UUID.randomUUID().toString() + ".enc"
+
+    /**
+     * Recover raw recordings left in tempDir by a failed save (the encrypt
+     * step failed at the end of a call, so the raw .m4a was never deleted).
+     * Runs once per launch from MainActivity, on a background thread.
+     * Skips the sweep entirely while a call is being recorded, and skips
+     * any file modified in the last 60s, so a recording still in progress
+     * is never touched. A raw file is deleted only after it was encrypted
+     * successfully, exactly like the normal save path. Returns how many
+     * recordings were recovered.
+     */
+    fun recoverOrphanedRecordings(): Int {
+        if (RecordingService.isRecording) return 0
+        val tmp = crypto.tempDir()
+        val files = tmp.listFiles()?.filter {
+            it.isFile && it.name.endsWith(".m4a") && it.length() > 0 &&
+                it.lastModified() < System.currentTimeMillis() - 60_000
+        } ?: return 0
+        var recovered = 0
+        var failed = 0
+        for (raw in files) {
+            // Capture the timestamp before encrypting: encryptFile deletes
+            // the raw file on success, after which lastModified() is 0.
+            val startedAt = raw.lastModified()
+            try {
+                val encName = newFileName()
+                val encFile = File(crypto.recordingsDir(), encName)
+                if (crypto.encryptFile(raw, encFile)) {
+                    add(
+                        Recording(
+                            id = UUID.randomUUID().toString(),
+                            phoneNumber = "",
+                            displayName = "",
+                            type = "SIM",
+                            startedAt = startedAt,
+                            durationMs = 0,
+                            fileName = encName
+                        )
+                    )
+                    recovered++
+                } else {
+                    failed++
+                }
+            } catch (e: Exception) {
+                Diagnostics.log(context, "recover", "orphan ${raw.name} failed (${e.javaClass.simpleName}: ${e.message})")
+                failed++
+            }
+        }
+        if (recovered > 0 || failed > 0) {
+            Diagnostics.log(context, "recover", "orphan sweep: recovered=$recovered failed=$failed")
+        }
+        return recovered
+    }
 
     private fun saveAll(list: List<Recording>) {
         val arr = JSONArray()
