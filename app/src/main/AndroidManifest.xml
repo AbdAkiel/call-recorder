@@ -48,7 +48,7 @@
         <service
             android:name=".recording.RecordingService"
             android:exported="false"
-            android:foregroundServiceType="microphone|phoneCall" />
+            android:foregroundServiceType="microphone" />
 
         <!-- SIM calls: incoming + outgoing + state changes -->
         <receiver

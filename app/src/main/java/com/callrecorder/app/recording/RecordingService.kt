@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
+import android.content.pm.ServiceInfo
 import android.content.Intent
 import android.media.MediaRecorder
 import android.os.Build
@@ -118,22 +119,41 @@ class RecordingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> {
-                if (isRecording) return START_STICKY
-                number = intent.getStringExtra(EXTRA_NUMBER)
-                type = intent.getStringExtra(EXTRA_TYPE) ?: "SIM"
-                display = intent.getStringExtra(EXTRA_DISPLAY) ?: (number ?: type)
-                startRecording()
+        try {
+            when (intent?.action) {
+                ACTION_START -> {
+                    if (isRecording) return START_STICKY
+                    number = intent.getStringExtra(EXTRA_NUMBER)
+                    type = intent.getStringExtra(EXTRA_TYPE) ?: "SIM"
+                    display = intent.getStringExtra(EXTRA_DISPLAY) ?: (number ?: type)
+                    startRecording()
+                }
+                ACTION_STOP -> stopRecording()
             }
-            ACTION_STOP -> stopRecording()
+        } catch (e: Exception) {
+            // A foreground-service start can be refused (e.g. wrong service
+            // type, background restrictions). Log it and stop instead of
+            // crashing the whole app mid-call.
+            Diagnostics.log(this, "service", "onStartCommand FAILED ${e.javaClass.simpleName}: ${e.message}")
+            try { stopSelf() } catch (_: Exception) {}
         }
         return START_STICKY
     }
 
     private fun startRecording() {
         createChannel()
-        startForeground(NOTIF_ID, buildNotification())
+        // Explicit microphone type. The manifest used to declare
+        // "microphone|phoneCall", but the phoneCall type is reserved for
+        // the default dialer app — startForeground() threw for us and
+        // crashed the app on every call.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIF_ID, buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } else {
+            startForeground(NOTIF_ID, buildNotification())
+        }
         startedAt = System.currentTimeMillis()
         rawFile = File(CryptoManager(this).tempDir(), UUID.randomUUID().toString() + ".m4a")
 
@@ -181,6 +201,16 @@ class RecordingService : Service() {
     }
 
     private fun stopRecording() {
+        try {
+            stopRecordingInner()
+        } catch (e: Exception) {
+            Diagnostics.log(this, "stop", "FAILED ${e.javaClass.simpleName}: ${e.message}")
+            isRecording = false
+            try { stopSelf() } catch (_: Exception) {}
+        }
+    }
+
+    private fun stopRecordingInner() {
         if (!isRecording) {
             stopSelf()
             return
