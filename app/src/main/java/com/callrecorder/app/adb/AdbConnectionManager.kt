@@ -1,0 +1,64 @@
+package com.callrecorder.app.adb
+
+import android.content.Context
+import android.os.Build
+import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import java.security.PrivateKey
+import java.security.cert.Certificate
+import java.util.concurrent.TimeUnit
+
+/**
+ * Singleton ADB connection to this phone's own wireless debugging.
+ *
+ * libadb-android (MuntashirAkon) does the protocol: RSA authentication,
+ * TLS 1.3, SPAKE2 pairing and the shell service. This class only owns
+ * the identity ([AdbIdentity]) and the paired flag.
+ *
+ * The connection is to the device itself (loopback / its own Wi-Fi
+ * address), never to another machine. Pairing is the one-time step
+ * where adbd learns to trust our key; afterwards [ensureConnected]
+ * reconnects without asking again (as long as wireless debugging is
+ * on and Wi-Fi is available).
+ *
+ * No second app is involved: this is the built-in ADB path, the
+ * self-contained alternative to Shizuku.
+ */
+object AdbConnectionManager : AbsAdbConnectionManager() {
+
+    private const val PREFS_STATE = "call_recorder_adb_state"
+    private const val KEY_PAIRED = "paired"
+
+    @Volatile
+    private var appContext: Context? = null
+
+    init {
+        setApi(Build.VERSION.SDK_INT)
+        setTimeout(10, TimeUnit.SECONDS)
+    }
+
+    /** Must be called once with any Context before connecting. */
+    fun init(context: Context) {
+        if (appContext == null) appContext = context.applicationContext
+    }
+
+    override fun getPrivateKey(): PrivateKey =
+        AdbIdentity.get(requireContext()).first
+
+    override fun getCertificate(): Certificate =
+        AdbIdentity.get(requireContext()).second
+
+    override fun getDeviceName(): String = "Call Recorder"
+
+    private fun requireContext(): Context =
+        appContext ?: throw IllegalStateException("AdbConnectionManager not initialised")
+
+    /** True once the one-time pairing succeeded (persists across reboots). */
+    fun isPaired(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_PAIRED, false)
+
+    fun setPaired(context: Context, paired: Boolean) {
+        context.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_PAIRED, paired).apply()
+    }
+}

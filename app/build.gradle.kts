@@ -24,8 +24,8 @@ android {
         applicationId = "com.callrecorder.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "1.2.0"
+        versionCode = 16
+        versionName = "1.3.0"
     }
 
     // One fixed signing key for every build (CI decodes release.keystore from
@@ -108,4 +108,15 @@ dependencies {
     // — the only way to capture the other party's voice on modern Samsung.
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    // Built-in ADB (1.3.0): the same shell capture, but with the app's own
+    // in-app ADB client instead of the Shizuku app — no second app needed.
+    // libadb-android is dual GPL-3.0-or-later / Apache-2.0; we use it
+    // under Apache-2.0. (It has an LGPL dependency, spake2, used only
+    // for the wireless-debugging pairing handshake.) Conscrypt provides
+    // the TLS 1.3 stack the pairing needs. BouncyCastle mints the
+    // self-signed certificate for the app's ADB identity.
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.78.1")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.78.1")
 }

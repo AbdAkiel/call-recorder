@@ -16,6 +16,7 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.R
+import com.callrecorder.app.adb.AdbShellCapture
 import com.callrecorder.app.security.CryptoManager
 import com.callrecorder.app.shizuku.ShizukuCapture
 import java.io.File
@@ -24,13 +25,18 @@ import java.util.UUID
 /**
  * Foreground service that does the actual recording.
  *
- * Two capture paths, in order:
- *  1. Shizuku (two-sided): the audio is captured in the ADB shell process
+ * Three capture paths, in order:
+ *  1. Built-in ADB (two-sided, no external app): the app pairs once
+ *     with its own wireless debugging and runs the capture in the ADB
+ *     shell process (UID 2000) via its in-app ADB client — the same
+ *     engine as Shizuku, launched with app_process. See
+ *     [AdbShellCapture].
+ *  2. Shizuku (two-sided): the audio is captured in the ADB shell process
  *     (UID 2000), which holds CAPTURE_AUDIO_OUTPUT /
  *     CAPTURE_VOICE_COMMUNICATION_OUTPUT — the only way to hear the other
  *     party on this phone. SIM = uplink + downlink stereo, VoIP =
  *     microphone + playback capture. See [ShizukuCapture].
- *  2. Mic fallback (one-sided): the MediaRecorder source loop below.
+ *  3. Mic fallback (one-sided): the MediaRecorder source loop below.
  *     Android blocks VOICE_CALL on many modern Samsung / Xiaomi devices,
  *     so we fall back gracefully. The order depends on the call type,
  *     because the fallbacks behave differently: VOICE_COMMUNICATION
@@ -148,6 +154,9 @@ class RecordingService : Service() {
     // True when the shell (Shizuku) capture won the start: both sides are
     // recorded, and stop() must finalize through Shizuku, not MediaRecorder.
     private var shizukuCapture = false
+
+    // Same, for the built-in ADB capture (no external app). See above.
+    private var adbCapture = false
     // Capture mode name for the diagnostics log ("shizuku-sim",
     // "shizuku-voip" or "mic").
     private var captureMode = "mic"
@@ -162,7 +171,7 @@ class RecordingService : Service() {
 
     /** What was used to capture this recording, for the diagnostics log. */
     private fun captureLabel(): String =
-        if (shizukuCapture) captureMode
+        if (adbCapture || shizukuCapture) captureMode
         else "${sourceName(audioSource)} ($audioSource)"
 
     private fun sourceName(source: Int): String = when (source) {
@@ -229,30 +238,65 @@ class RecordingService : Service() {
     }
 
     /**
-     * Tries Shizuku two-sided capture first; falls back to the mic-side
-     * MediaRecorder loop when Shizuku is not running or the shell
-     * capture fails. Runs on a worker thread.
+     * Tries the shell captures first (built-in ADB, then Shizuku —
+     * both two-sided); falls back to the mic-side MediaRecorder loop
+     * when neither is available or the shell capture fails. Runs on a
+     * worker thread.
      */
     private fun startRecordingInBackground() {
         val raw = rawFile ?: run { startPending = false; stopSelf(); return }
-        // 1) Shizuku (two-sided) — only when the shell service is reachable.
+        // 1) Built-in ADB (two-sided, no external app): try only when
+        // the user paired it; anything that throws falls through to
+        // Shizuku, so a broken ADB attempt can never kill recording.
         val mode = if (type == "SIM") ShizukuCapture.MODE_SIM else ShizukuCapture.MODE_VOIP
-        when (val result = ShizukuCapture.start(raw, mode)) {
-            is ShizukuCapture.StartResult.Ok -> {
-                shizukuCapture = true
-                captureMode = ShizukuCapture.modeName(result.mode)
-                Diagnostics.log(this, "start", "recording $type call, source $captureMode (two-sided)")
-                finishStart()
-                return
+        try {
+            when (val result = AdbShellCapture.start(this, raw, mode)) {
+                is AdbShellCapture.StartResult.Ok -> {
+                    adbCapture = true
+                    captureMode = AdbShellCapture.modeName(result.mode)
+                    Diagnostics.log(this, "start", "recording $type call, source $captureMode (two-sided, built-in ADB)")
+                    finishStart()
+                    return
+                }
+                is AdbShellCapture.StartResult.Failed -> {
+                    Diagnostics.log(
+                        this, "start",
+                        "adb ${AdbShellCapture.modeName(mode)} failed (${result.errorCode}): ${result.detail} — trying Shizuku"
+                    )
+                }
             }
-            is ShizukuCapture.StartResult.Failed -> {
-                Diagnostics.log(
-                    this, "start",
-                    "shizuku ${ShizukuCapture.modeName(mode)} failed (${result.errorCode}): ${result.detail} — falling back to mic"
-                )
-            }
+        } catch (t: Throwable) {
+            Diagnostics.log(
+                this, "start",
+                "adb ${AdbShellCapture.modeName(mode)} threw (${t.javaClass.simpleName}: ${t.message}) — trying Shizuku"
+            )
         }
-        // 2) Mic fallback: try sources in order until one starts without
+        // 2) Shizuku (two-sided) — only when the shell service is reachable.
+        // Also guarded: a throwing Shizuku attempt must never kill the
+        // mic fallback below (this was the 1.2.0 silent-file bug).
+        try {
+            when (val result = ShizukuCapture.start(raw, mode)) {
+                is ShizukuCapture.StartResult.Ok -> {
+                    shizukuCapture = true
+                    captureMode = ShizukuCapture.modeName(result.mode)
+                    Diagnostics.log(this, "start", "recording $type call, source $captureMode (two-sided)")
+                    finishStart()
+                    return
+                }
+                is ShizukuCapture.StartResult.Failed -> {
+                    Diagnostics.log(
+                        this, "start",
+                        "shizuku ${ShizukuCapture.modeName(mode)} failed (${result.errorCode}): ${result.detail} — falling back to mic"
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            Diagnostics.log(
+                this, "start",
+                "shizuku ${ShizukuCapture.modeName(mode)} threw (${t.javaClass.simpleName}: ${t.message}) — falling back to mic"
+            )
+        }
+        // 3) Mic fallback: try sources in order until one starts without
         // throwing. SIM calls try the hidden VOICE_DOWNLINK / VOICE_UPLINK
         // sources first (after VOICE_CALL): other recorder apps capture
         // both sides on this phone, and these are the sources they
@@ -370,7 +414,17 @@ class RecordingService : Service() {
             return
         }
         val duration = System.currentTimeMillis() - startedAt
-        if (shizukuCapture) {
+        if (adbCapture) {
+            // Finalize the file in the shell process first: only then is
+            // the .m4a complete and ready to encrypt.
+            val bytes = AdbShellCapture.stop()
+            val shellStatus = AdbShellCapture.shellStatus()
+            Diagnostics.log(
+                this, "stop",
+                "adb $captureMode stopped, bytes=$bytes" +
+                    if (shellStatus != null) ", $shellStatus" else ""
+            )
+        } else if (shizukuCapture) {
             // Finalize the file in the shell process first: only then is
             // the .m4a complete and ready to encrypt.
             val bytes = ShizukuCapture.stop()
@@ -426,6 +480,7 @@ class RecordingService : Service() {
         rawFile = null
         audioSource = 0
         shizukuCapture = false
+        adbCapture = false
         captureMode = "mic"
         micFallback = false
         startPending = false

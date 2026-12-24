@@ -59,6 +59,7 @@ import com.callrecorder.app.recording.RecordingService
 import com.callrecorder.app.security.CryptoManager
 import com.callrecorder.app.security.LockManager
 import com.callrecorder.app.shizuku.ShizukuCapture
+import com.callrecorder.app.adb.AdbShellCapture
 import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.update.UpdateChecker
 import com.callrecorder.app.update.UpdateInfo
@@ -104,10 +105,16 @@ class MainActivity : FragmentActivity() {
     // because binding the shell service can take a few seconds.
     private val shizukuStatusState = mutableStateOf(ShizukuCapture.STATUS_UNAVAILABLE)
 
+    // Built-in ADB status for the setup checklist (0 = not paired,
+    // 1 = paired, 2 = connected). The self-contained two-sided path —
+    // no second app needed. Refreshed on every resume like Shizuku.
+    private val adbStatusState = mutableStateOf(AdbShellCapture.STATUS_NOT_PAIRED)
+
     override fun onResume() {
         super.onResume()
         voipEnabledState.value = isVoipServiceEnabled()
         refreshShizukuStatus()
+        refreshAdbStatus()
     }
 
     private fun refreshShizukuStatus() {
@@ -118,6 +125,34 @@ class MainActivity : FragmentActivity() {
                 ShizukuCapture.STATUS_UNAVAILABLE
             }
             runOnUiThread { shizukuStatusState.value = status }
+        }.start()
+    }
+
+    /**
+     * Refresh the built-in ADB status on a worker thread. When paired
+     * but not yet connected, it connects silently so the next call can
+     * record at once — this only uses the stored pairing, it never
+     * asks the user anything. A connect that fails here is retried on
+     * the next call attempt, and its reason is logged in Diagnostics.
+     */
+    private fun refreshAdbStatus() {
+        Thread {
+            val status = try {
+                AdbShellCapture.status(this)
+            } catch (_: Exception) {
+                AdbShellCapture.STATUS_NOT_PAIRED
+            }
+            var resolved = status
+            if (status == AdbShellCapture.STATUS_PAIRED) {
+                try {
+                    if (AdbShellCapture.ensureConnected(this)) {
+                        resolved = AdbShellCapture.STATUS_CONNECTED
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            val finalStatus = resolved
+            runOnUiThread { adbStatusState.value = finalStatus }
         }.start()
     }
 
@@ -339,6 +374,7 @@ class MainActivity : FragmentActivity() {
         var playingId by remember { mutableStateOf<String?>(null) }
         var showSettings by remember { mutableStateOf(false) }
         var showShizukuGuide by remember { mutableStateOf(false) }
+        var showAdbPairDialog by remember { mutableStateOf(false) }
         var showDelete by remember { mutableStateOf<Recording?>(null) }
         var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
         var pendingUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
@@ -613,6 +649,27 @@ class MainActivity : FragmentActivity() {
                         )
                         Divider(color = SurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                         SetupRow(
+                            icon = Icons.Default.Wifi,
+                            title = stringResource(R.string.setup_adb),
+                            subtitle = stringResource(
+                                when (adbStatusState.value) {
+                                    AdbShellCapture.STATUS_CONNECTED -> R.string.setup_adb_desc_connected
+                                    AdbShellCapture.STATUS_PAIRED -> R.string.setup_adb_desc_paired
+                                    else -> R.string.setup_adb_desc
+                                }
+                            ),
+                            done = adbStatusState.value == AdbShellCapture.STATUS_CONNECTED,
+                            actionLabel = stringResource(R.string.btn_adb),
+                            onAction = {
+                                if (adbStatusState.value == AdbShellCapture.STATUS_CONNECTED) {
+                                    refreshAdbStatus()
+                                } else {
+                                    showAdbPairDialog = true
+                                }
+                            }
+                        )
+                        Divider(color = SurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                        SetupRow(
                             icon = Icons.Default.Hearing,
                             title = stringResource(R.string.setup_shizuku),
                             subtitle = stringResource(
@@ -730,6 +787,13 @@ class MainActivity : FragmentActivity() {
             )
         }
 
+        if (showAdbPairDialog) {
+            AdbPairDialog(
+                onDismiss = { showAdbPairDialog = false },
+                onPaired = { showAdbPairDialog = false; refreshAdbStatus() }
+            )
+        }
+
         pendingUpdate?.let { info ->
             AlertDialog(
                 onDismissRequest = { pendingUpdate = null },
@@ -804,6 +868,91 @@ class MainActivity : FragmentActivity() {
             }
             TextButton(onClick = onAction) { Text(actionLabel) }
         }
+    }
+
+    /**
+     * One-time pairing of the built-in ADB client with the phone's own
+     * wireless debugging. The user opens Wireless debugging in
+     * Developer options, taps "Pair device with pairing code", and
+     * types the 6-digit code here. Pairing runs on a worker thread
+     * (mDNS discovery + TLS handshake can take seconds); on success
+     * the app is paired AND connected, so recording can start at once.
+     */
+    @Composable
+    private fun AdbPairDialog(onDismiss: () -> Unit, onPaired: () -> Unit) {
+        var code by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
+        val ctx = LocalContext.current
+        AlertDialog(
+            onDismissRequest = { if (!busy) onDismiss() },
+            title = { Text(stringResource(R.string.adb_pair_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.adb_pair_steps))
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                ctx.startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                                )
+                            } catch (_: Exception) {
+                                Toast.makeText(
+                                    ctx,
+                                    ctx.getString(R.string.adb_open_settings_failed),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp)
+                    ) { Text(stringResource(R.string.adb_open_settings)) }
+                    OutlinedTextField(
+                        value = code,
+                        onValueChange = { code = it.filter(Char::isDigit).take(6); error = null },
+                        label = { Text(stringResource(R.string.adb_pair_code_label)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary
+                        )
+                    )
+                    if (error != null) {
+                        Text(error!!, color = RecordRed, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (busy) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = RecordRed)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = code.length == 6 && !busy,
+                    onClick = {
+                        busy = true
+                        error = null
+                        Thread {
+                            val result = try {
+                                AdbShellCapture.pair(ctx, code)
+                            } catch (t: Throwable) {
+                                AdbShellCapture.PairOutcome(
+                                    false, "${t.javaClass.simpleName}: ${t.message}"
+                                )
+                            }
+                            runOnUiThread {
+                                busy = false
+                                if (result.ok) onPaired()
+                                else error = ctx.getString(R.string.adb_pair_failed, result.detail)
+                            }
+                        }.start()
+                    }
+                ) { Text(stringResource(R.string.adb_pair_connect), color = RecordRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { if (!busy) onDismiss() }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
     }
 
     @Composable

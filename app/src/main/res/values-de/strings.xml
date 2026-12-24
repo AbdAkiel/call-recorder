@@ -37,6 +37,18 @@
     <string name="shizuku_guide_text">1. Öffne die Shizuku-App.\n2. Tippe auf „Start“ und folge den Schritten (drahtloses Debugging oder einmal per PC).\n3. Erlaube den Anruf-Rekorder, wenn Shizuku fragt.\n4. Komm hierher zurück — der Haken erscheint, sobald Shizuku läuft.\n\nOhne Shizuku werden Anrufe weiterhin aufgenommen, aber nur deine Seite des Gesprächs.</string>
     <string name="shizuku_open">Shizuku öffnen</string>
     <string name="shizuku_not_installed">Shizuku ist auf diesem Telefon nicht installiert</string>
+    <string name="setup_adb">Eingebautes ADB (beidseitig, keine extra App)</string>
+    <string name="setup_adb_desc">Einmal mit drahtlosem Debugging koppeln, danach beide Seiten in der App aufnehmen.</string>
+    <string name="setup_adb_desc_paired">Gekoppelt — verbinde…</string>
+    <string name="setup_adb_desc_connected">Verbunden — Anrufe werden beidseitig aufgenommen, ohne extra App.</string>
+    <string name="btn_adb">Koppeln</string>
+    <string name="adb_pair_title">Eingebautes ADB koppeln</string>
+    <string name="adb_pair_steps">1. Entwickleroptionen → Drahtloses Debugging öffnen und einschalten.\n2. Auf „Gerät mit Kopplungscode koppeln“ tippen und den 6-stelligen Code merken.\n3. Code unten eingeben und auf Verbinden tippen. Einmalige Einrichtung — die App bleibt danach gekoppelt.</string>
+    <string name="adb_open_settings">Entwickleroptionen öffnen</string>
+    <string name="adb_open_settings_failed">Entwickleroptionen konnten nicht geöffnet werden. Öffne sie manuell unter Einstellungen → Entwickleroptionen.</string>
+    <string name="adb_pair_code_label">6-stelliger Kopplungscode</string>
+    <string name="adb_pair_connect">Verbinden</string>
+    <string name="adb_pair_failed">Kopplung fehlgeschlagen: %1$s. Prüfe den Code und dass drahtloses Debugging eingeschaltet ist, und versuche es erneut.</string>
     <string name="settings_shizuku_hint">Beidseitige Aufnahme braucht die laufende Shizuku-App. Starte Shizuku einmal (drahtloses Debugging oder PC), erlaube den Anruf-Rekorder, und beide Seiten jedes Anrufs werden aufgenommen.</string>
     <string name="setup_done">Fertig</string>
 

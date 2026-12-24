@@ -37,6 +37,18 @@
     <string name="shizuku_guide_text">1. Open the Shizuku app.\n2. Tap “Start” and follow its steps (wireless debugging, or a PC once).\n3. When Shizuku asks, allow Call Recorder.\n4. Come back here — the tick appears when Shizuku is running.\n\nWithout Shizuku, calls are still recorded, but only your side of the conversation.</string>
     <string name="shizuku_open">Open Shizuku</string>
     <string name="shizuku_not_installed">Shizuku is not installed on this phone</string>
+    <string name="setup_adb">Built-in ADB (two-sided, no extra app)</string>
+    <string name="setup_adb_desc">Pairs once with wireless debugging, then records both sides inside the app.</string>
+    <string name="setup_adb_desc_paired">Paired — connecting…</string>
+    <string name="setup_adb_desc_connected">Connected — calls record both sides, no extra app.</string>
+    <string name="btn_adb">Pair</string>
+    <string name="adb_pair_title">Pair built-in ADB</string>
+    <string name="adb_pair_steps">1. Open Developer options → Wireless debugging and turn it on.\n2. Tap "Pair device with pairing code" and note the 6-digit code.\n3. Type the code below and tap Connect. This is a one-time setup — the app stays paired afterwards.</string>
+    <string name="adb_open_settings">Open developer options</string>
+    <string name="adb_open_settings_failed">Could not open developer options. Open Settings → Developer options manually.</string>
+    <string name="adb_pair_code_label">6-digit pairing code</string>
+    <string name="adb_pair_connect">Connect</string>
+    <string name="adb_pair_failed">Pairing failed: %1$s. Check the code and that wireless debugging is on, then try again.</string>
     <string name="settings_shizuku_hint">Two-sided recording needs the Shizuku app running. Start Shizuku once (wireless debugging or a PC), allow Call Recorder when asked, and both sides of every call are recorded.</string>
     <string name="setup_done">Done</string>
 
