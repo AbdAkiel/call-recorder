@@ -59,7 +59,14 @@ class CryptoManager(private val context: Context) {
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setKeySize(256)
-                    .setRandomizedEncryptionRequired(true)
+                    // The app supplies its own random 12-byte IV per file
+                    // (prepended to the ciphertext as [IV][ciphertext+tag])
+                    // and passes it via GCMParameterSpec. The Keystore
+                    // default (randomized encryption required) forbids
+                    // caller-provided IVs in encrypt mode, so init() threw
+                    // InvalidAlgorithmParameterException on every save.
+                    // false is safe here: the IV is fresh random per file.
+                    .setRandomizedEncryptionRequired(false)
                     .build()
             )
             gen.generateKey()
