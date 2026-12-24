@@ -77,4 +77,6 @@
     <string name="diag_share">مشاركة سجل التشخيص</string>
     <string name="diag_share_desc">إذا لم تُسجَّل مكالمة، شارك هذا السجل لمعرفة سبب المشكلة.</string>
     <string name="diag_empty">لا يوجد سجل بعد.</string>
+    <string name="toast_rec_saved">تم حفظ التسجيل</string>
+    <string name="toast_rec_failed">تعذّر حفظ التسجيل</string>
 </resources>

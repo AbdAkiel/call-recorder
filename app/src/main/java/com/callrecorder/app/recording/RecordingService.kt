@@ -10,6 +10,7 @@ import android.content.Intent
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.R
@@ -230,6 +231,7 @@ class RecordingService : Service() {
             val crypto = CryptoManager(this)
             val encName = RecordingRepository(this).newFileName()
             val encFile = File(crypto.recordingsDir(), encName)
+            val rawSize = try { raw.length() } catch (_: Exception) { -1L }
             if (crypto.encryptFile(raw, encFile)) {
                 RecordingRepository(this).add(
                     Recording(
@@ -242,8 +244,16 @@ class RecordingService : Service() {
                         fileName = encName
                     )
                 )
+                val count = try { RecordingRepository(this).loadAll().size } catch (_: Exception) { -1 }
+                Diagnostics.log(this, "stop", "saved $type recording, ${duration}ms, raw=${rawSize}B, repo=$count")
+                Toast.makeText(this, getString(R.string.toast_rec_saved), Toast.LENGTH_SHORT).show()
+            } else {
+                // The old log printed "saved" even when encryption failed,
+                // which hid the real failure. Never claim a save that did
+                // not happen.
+                Diagnostics.log(this, "stop", "ENCRYPT FAILED $type recording, ${duration}ms, raw=${rawSize}B")
+                Toast.makeText(this, getString(R.string.toast_rec_failed), Toast.LENGTH_LONG).show()
             }
-            Diagnostics.log(this, "stop", "saved $type recording, ${duration}ms")
         } else {
             raw?.delete()
             Diagnostics.log(this, "stop", "discarded $type recording, ${duration}ms")

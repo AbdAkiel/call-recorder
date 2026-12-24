@@ -317,7 +317,10 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        fun refresh() { recordings = repo.loadAll() }
+        fun refresh() {
+            recordings = repo.loadAll()
+            Diagnostics.log(ctx, "ui", "list loaded ${recordings.size} recordings")
+        }
 
         // Reload the list whenever the app comes back to the foreground:
         // a call that ended while the app was in the background has just

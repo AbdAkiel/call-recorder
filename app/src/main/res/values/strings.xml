@@ -77,4 +77,6 @@
     <string name="diag_share">Share diagnostics log</string>
     <string name="diag_share_desc">If a call was not recorded, share this log so the problem can be found.</string>
     <string name="diag_empty">No diagnostics yet.</string>
+    <string name="toast_rec_saved">Recording saved</string>
+    <string name="toast_rec_failed">Could not save recording</string>
 </resources>

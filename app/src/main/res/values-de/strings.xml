@@ -77,4 +77,6 @@
     <string name="diag_share">Diagnose-Protokoll teilen</string>
     <string name="diag_share_desc">Wenn ein Anruf nicht aufgenommen wurde, teile dieses Protokoll, um die Ursache zu finden.</string>
     <string name="diag_empty">Noch kein Protokoll vorhanden.</string>
+    <string name="toast_rec_saved">Aufnahme gespeichert</string>
+    <string name="toast_rec_failed">Aufnahme konnte nicht gespeichert werden</string>
 </resources>
