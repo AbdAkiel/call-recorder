@@ -1,25 +1,29 @@
 package com.callrecorder.app
 
 import android.Manifest
+import android.app.LocaleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.LocaleList
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -28,11 +32,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -44,6 +54,25 @@ import com.callrecorder.app.recording.RecordingService
 import com.callrecorder.app.security.CryptoManager
 import com.callrecorder.app.security.LockManager
 import java.io.File
+import java.util.Locale
+
+// ---------- App palette (dark, world-class recorder look) ----------
+private val Bg = Color(0xFF0B0E14)
+private val Surface = Color(0xFF151A24)
+private val SurfaceVariant = Color(0xFF1E2532)
+private val RecordRed = Color(0xFFFF3B30)
+private val AccentBlue = Color(0xFF4C8DFF)
+private val SuccessGreen = Color(0xFF34C759)
+private val WarningAmber = Color(0xFFFF9F0A)
+private val TextPrimary = Color(0xFFF2F4F8)
+private val TextSecondary = Color(0xFFA1A8B8)
+private val AvatarColors = listOf(
+    Color(0xFF4C8DFF), Color(0xFF34C759), Color(0xFFFF9F0A),
+    Color(0xFFAF52DE), Color(0xFF00C7BE), Color(0xFFFF375F)
+)
+
+private fun avatarColorFor(key: String): Color =
+    AvatarColors[(key.hashCode().let { if (it < 0) -it else it }) % AvatarColors.size]
 
 class MainActivity : FragmentActivity() {
 
@@ -61,7 +90,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Anti-screenshot / anti-recording of the app itself + hidden in recents.
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
@@ -70,17 +98,62 @@ class MainActivity : FragmentActivity() {
         repo = RecordingRepository(this)
         crypto = CryptoManager(this)
         repo.pruneOlderThan(lock.autoDeleteDays)
+        applySavedLanguage()
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = RecordRed,
+                    onPrimary = Color.White,
+                    secondary = AccentBlue,
+                    tertiary = Color(0xFFFFD60A),
+                    background = Bg,
+                    surface = Surface,
+                    surfaceVariant = SurfaceVariant,
+                    onBackground = TextPrimary,
+                    onSurface = TextPrimary,
+                    onSurfaceVariant = TextSecondary,
+                    error = RecordRed
+                ),
+                typography = Typography()
+            ) {
                 AppRoot()
             }
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        // Refresh is driven by state in AppRoot via a tick; nothing needed here.
+    // ---------- language ----------
+
+    /** Apply the saved language override at startup (before the UI is drawn). */
+    private fun applySavedLanguage() {
+        val code = lock.appLanguage
+        if (code.isBlank()) return
+        if (Build.VERSION.SDK_INT >= 33) {
+            getSystemService(LocaleManager::class.java)
+                ?.applicationLocales = LocaleList(Locale.forLanguageTag(code))
+        } else {
+            val config = Configuration(resources.configuration)
+            config.setLocale(Locale(code))
+            @Suppress("DEPRECATION")
+            resources.updateConfiguration(config, resources.displayMetrics)
+        }
+    }
+
+    private fun changeLanguage(code: String) {
+        if (code == lock.appLanguage) return
+        lock.appLanguage = code
+        if (Build.VERSION.SDK_INT >= 33) {
+            getSystemService(LocaleManager::class.java)?.applicationLocales =
+                if (code.isBlank()) LocaleList.getEmptyLocaleList()
+                else LocaleList(Locale.forLanguageTag(code))
+            recreate()
+        } else {
+            val config = Configuration(resources.configuration)
+            config.setLocale(if (code.isBlank()) Locale.getDefault() else Locale(code))
+            @Suppress("DEPRECATION")
+            resources.updateConfiguration(config, resources.displayMetrics)
+            recreate()
+        }
     }
 
     // ---------- helpers used by the UI ----------
@@ -108,6 +181,11 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun isBatteryExceptionGranted(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
     private fun openBatterySettings() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (!pm.isIgnoringBatteryOptimizations(packageName)) {
@@ -118,7 +196,7 @@ class MainActivity : FragmentActivity() {
                     }
                 )
             } catch (_: Exception) {
-                Toast.makeText(this, "Allow battery optimisation exception manually", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.toast_battery), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -150,15 +228,16 @@ class MainActivity : FragmentActivity() {
         )
         prompt.authenticate(
             BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Call Recorder")
-                .setSubtitle("Unlock with fingerprint")
-                .setNegativeButtonText("Use PIN")
+                .setTitle(getString(R.string.lock_biometric_title))
+                .setSubtitle(getString(R.string.lock_biometric_subtitle))
+                .setNegativeButtonText(getString(R.string.lock_biometric_negative))
                 .build()
         )
     }
 
     // ---------- UI ----------
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun AppRoot() {
         var unlocked by remember { mutableStateOf(!lock.isPinSet()) }
@@ -184,7 +263,7 @@ class MainActivity : FragmentActivity() {
             stopPlayback()
             val tmp = File(crypto.sharedCacheDir(), "play_${rec.id}.m4a")
             if (!crypto.decryptFile(repo.audioFile(rec), tmp)) {
-                Toast.makeText(this, "Could not decrypt recording", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.toast_decrypt_fail), Toast.LENGTH_SHORT).show()
                 return
             }
             try {
@@ -196,7 +275,7 @@ class MainActivity : FragmentActivity() {
                 }
                 playingId = rec.id
             } catch (_: Exception) {
-                Toast.makeText(this, "Could not play recording", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.toast_play_fail), Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -212,150 +291,264 @@ class MainActivity : FragmentActivity() {
                         type = "audio/*"
                         putExtra(Intent.EXTRA_STREAM, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }, "Share recording"
+                    }, getString(R.string.share_title)
                 )
             )
         }
 
         if (!unlocked) {
             // ---- Lock screen ----
-            Column(
-                Modifier.fillMaxSize().background(Color(0xFF0B1026)).padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text("🔴  Call Recorder", color = Color.White, fontSize = 22.sp)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Enter your PIN to open the recordings",
-                    color = Color(0xFF9AA3C7), textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(24.dp))
-                OutlinedTextField(
-                    value = pinInput,
-                    onValueChange = { pinInput = it.filter(Char::isDigit).take(8); pinError = false },
-                    label = { Text("PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White, unfocusedTextColor = Color.White
+            Surface(Modifier.fillMaxSize(), color = Bg) {
+                Column(
+                    Modifier.fillMaxSize().padding(horizontal = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        Modifier.size(88.dp).clip(CircleShape)
+                            .background(RecordRed),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Mic, null, tint = Color.White, modifier = Modifier.size(44.dp))
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    Text(
+                        stringResource(R.string.lock_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold, color = TextPrimary
                     )
-                )
-                if (pinError) Text("Wrong PIN", color = Color(0xFFFF6B6B))
-                Spacer(Modifier.height(16.dp))
-                Button(onClick = {
-                    if (lock.verifyPin(pinInput)) { unlocked = true; refresh() }
-                    else pinError = true
-                }, modifier = Modifier.fillMaxWidth()) { Text("Unlock") }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { showBiometric { unlocked = true; refresh() } },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Unlock with fingerprint") }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.lock_subtitle),
+                        color = TextSecondary, textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.height(32.dp))
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { pinInput = it.filter(Char::isDigit).take(8); pinError = false },
+                        label = { Text(stringResource(R.string.lock_pin_label)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary,
+                            focusedBorderColor = RecordRed
+                        )
+                    )
+                    if (pinError) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(stringResource(R.string.lock_wrong_pin), color = RecordRed)
+                    }
+                    Spacer(Modifier.height(20.dp))
+                    Button(
+                        onClick = {
+                            if (lock.verifyPin(pinInput)) { unlocked = true; refresh() }
+                            else pinError = true
+                        },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RecordRed)
+                    ) { Text(stringResource(R.string.lock_unlock), fontSize = 16.sp) }
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = { showBiometric { unlocked = true; refresh() } },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(Icons.Default.Fingerprint, null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.lock_fingerprint))
+                    }
+                }
             }
             return
         }
 
         // ---- Main screen ----
-        Column(Modifier.fillMaxSize().background(Color(0xFF0B1026)).padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Call Recorder", color = Color.White, fontSize = 20.sp,
-                    modifier = Modifier.weight(1f)
+        Scaffold(
+            containerColor = Bg,
+            topBar = {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Text(
+                            stringResource(R.string.app_name),
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                        containerColor = Bg, titleContentColor = TextPrimary
+                    ),
+                    actions = {
+                        IconButton(onClick = { showSettings = !showSettings }) {
+                            Icon(Icons.Default.Settings, stringResource(R.string.action_settings), tint = TextPrimary)
+                        }
+                        IconButton(onClick = { openTelegram() }) {
+                            Icon(Icons.Default.Send, stringResource(R.string.action_telegram), tint = AccentBlue)
+                        }
+                    }
                 )
-                IconButton(onClick = { showSettings = !showSettings }) {
-                    Icon(Icons.Default.Settings, "Settings", tint = Color.White)
-                }
-                IconButton(onClick = { openTelegram() }) {
-                    Icon(Icons.Default.Send, "Telegram", tint = Color(0xFF2AABEE))
-                }
             }
-
-            // Status card
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2145)),
-                shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
             ) {
-                Column(Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (RecordingService.isRecording) "●  Recording now" else "●  Auto-recording is ON",
-                            color = if (RecordingService.isRecording) Color(0xFFFF5252) else Color(0xFF4CAF50),
-                            modifier = Modifier.weight(1f)
+                // Status hero card
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF4A0E0C), Color(0xFF1B2233))
+                            )
                         )
-                        Text("${recordings.size} recordings", color = Color(0xFF9AA3C7))
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "SIM calls + WhatsApp / Telegram / Messenger and more. " +
-                            "Files are AES-256 encrypted and only play inside this app.",
-                        color = Color(0xFF9AA3C7), fontSize = 13.sp
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { requestPermissions() }) { Text("Permissions") }
-                        OutlinedButton(onClick = { openAccessibilitySettings() }) { Text("VoIP access") }
-                        OutlinedButton(onClick = { openBatterySettings() }) { Text("Battery") }
-                    }
-                    if (!hasAllPermissions()) {
-                        Spacer(Modifier.height(8.dp))
+                        .padding(20.dp)
+                ) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(12.dp).clip(CircleShape)
+                                    .background(if (RecordingService.isRecording) RecordRed else SuccessGreen)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                if (RecordingService.isRecording) stringResource(R.string.status_recording_now)
+                                else stringResource(R.string.status_auto_on),
+                                color = TextPrimary, fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            AssistChip(
+                                onClick = {},
+                                label = { Text(stringResource(R.string.status_count, recordings.size)) },
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = Color.White.copy(alpha = 0.12f),
+                                    labelColor = TextPrimary
+                                ),
+                                border = null
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
                         Text(
-                            "Grant all permissions or auto-recording will not start.",
-                            color = Color(0xFFFFB74D), fontSize = 13.sp
+                            stringResource(R.string.status_desc),
+                            color = TextSecondary,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (!hasAllPermissions()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                stringResource(R.string.warn_permissions),
+                                color = WarningAmber,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                // Setup checklist
+                Text(
+                    stringResource(R.string.setup_title),
+                    color = TextPrimary, fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Spacer(Modifier.height(8.dp))
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Surface),
+                    shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        SetupRow(
+                            icon = Icons.Default.VerifiedUser,
+                            title = stringResource(R.string.setup_permissions),
+                            subtitle = stringResource(R.string.setup_permissions_desc),
+                            done = hasAllPermissions(),
+                            actionLabel = stringResource(R.string.btn_permissions),
+                            onAction = { requestPermissions() }
+                        )
+                        Divider(color = SurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                        SetupRow(
+                            icon = Icons.Default.Call,
+                            title = stringResource(R.string.setup_voip),
+                            subtitle = stringResource(R.string.setup_voip_desc),
+                            done = false,
+                            actionLabel = stringResource(R.string.btn_voip),
+                            onAction = { openAccessibilitySettings() }
+                        )
+                        Divider(color = SurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                        SetupRow(
+                            icon = Icons.Default.BatteryChargingFull,
+                            title = stringResource(R.string.setup_battery),
+                            subtitle = stringResource(R.string.setup_battery_desc),
+                            done = isBatteryExceptionGranted(),
+                            actionLabel = stringResource(R.string.btn_battery),
+                            onAction = { openBatterySettings() }
                         )
                     }
                 }
-            }
 
-            if (showSettings) {
-                Spacer(Modifier.height(12.dp))
-                SettingsPanel(onClose = { showSettings = false; refresh() })
-            }
-
-            Spacer(Modifier.height(12.dp))
-            Row {
-                Text("Recordings", color = Color.White, fontSize = 17.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { refresh() }) { Text("Refresh") }
-            }
-
-            if (recordings.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "No recordings yet.\nMake or receive a call and it will appear here automatically.",
-                        color = Color(0xFF9AA3C7), textAlign = TextAlign.Center
-                    )
+                if (showSettings) {
+                    Spacer(Modifier.height(16.dp))
+                    SettingsPanel(onClose = { showSettings = false; refresh() })
                 }
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(recordings, key = { it.id }) { rec ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF171D3D)),
-                            shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
+
+                Spacer(Modifier.height(20.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.recordings_title),
+                        color = TextPrimary, fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { refresh() }) {
+                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.recordings_refresh))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+
+                if (recordings.isEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            Modifier.size(72.dp).clip(CircleShape)
+                                .background(SurfaceVariant),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Column(Modifier.padding(12.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(rec.displayName.ifBlank { rec.type }, color = Color.White)
-                                        Text(
-                                            "${rec.type}  •  ${rec.formattedDate()}  •  ${rec.formattedDuration()}",
-                                            color = Color(0xFF9AA3C7), fontSize = 12.sp
-                                        )
-                                    }
-                                    IconButton(onClick = { play(rec) }) {
-                                        Icon(
-                                            if (playingId == rec.id) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            "Play", tint = Color.White
-                                        )
-                                    }
-                                    IconButton(onClick = { share(rec) }) {
-                                        Icon(Icons.Default.Share, "Share", tint = Color.White)
-                                    }
-                                    IconButton(onClick = { showDelete = rec }) {
-                                        Icon(Icons.Default.Delete, "Delete", tint = Color(0xFFFF6B6B))
-                                    }
-                                }
-                            }
+                            Icon(Icons.Default.MicNone, null, tint = TextSecondary, modifier = Modifier.size(36.dp))
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            stringResource(R.string.recordings_empty_title),
+                            color = TextPrimary, fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            stringResource(R.string.recordings_empty_desc),
+                            color = TextSecondary, textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(horizontal = 32.dp)
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(recordings, key = { it.id }) { rec ->
+                            RecordingCard(
+                                rec = rec,
+                                isPlaying = playingId == rec.id,
+                                onPlay = { play(rec) },
+                                onShare = { share(rec) },
+                                onDelete = { showDelete = rec }
+                            )
                         }
                     }
                 }
@@ -365,17 +558,125 @@ class MainActivity : FragmentActivity() {
         showDelete?.let { rec ->
             AlertDialog(
                 onDismissRequest = { showDelete = null },
-                title = { Text("Delete recording?") },
-                text = { Text("This cannot be undone. The encrypted file will be deleted.") },
+                title = { Text(stringResource(R.string.delete_title)) },
+                text = { Text(stringResource(R.string.delete_text)) },
                 confirmButton = {
                     TextButton(onClick = {
                         stopPlayback(); repo.delete(rec); showDelete = null; refresh()
-                    }) { Text("Delete", color = Color(0xFFFF6B6B)) }
+                    }) { Text(stringResource(R.string.delete_confirm), color = RecordRed) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showDelete = null }) { Text("Cancel") }
+                    TextButton(onClick = { showDelete = null }) { Text(stringResource(R.string.cancel)) }
                 }
             )
+        }
+    }
+
+    @Composable
+    private fun SetupRow(
+        icon: ImageVector,
+        title: String,
+        subtitle: String,
+        done: Boolean,
+        actionLabel: String,
+        onAction: () -> Unit
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(40.dp).clip(CircleShape)
+                    .background(if (done) SuccessGreen.copy(alpha = 0.15f) else SurfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (done) Icons.Default.Check else icon,
+                    null,
+                    tint = if (done) SuccessGreen else TextSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+            }
+            TextButton(onClick = onAction) { Text(actionLabel) }
+        }
+    }
+
+    @Composable
+    private fun RecordingCard(
+        rec: Recording,
+        isPlaying: Boolean,
+        onPlay: () -> Unit,
+        onShare: () -> Unit,
+        onDelete: () -> Unit
+    ) {
+        val name = rec.displayName.ifBlank { rec.type }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Surface),
+            shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(48.dp).clip(CircleShape)
+                        .background(avatarColorFor(rec.type + name)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        name.firstOrNull()?.uppercase() ?: "?",
+                        color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        name, color = TextPrimary, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "${rec.type}  •  ${rec.formattedDate()}",
+                        color = TextSecondary, style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    AssistChip(
+                        onClick = {},
+                        leadingIcon = {
+                            Icon(Icons.Default.Schedule, null, modifier = Modifier.size(14.dp))
+                        },
+                        label = { Text(rec.formattedDuration()) },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = SurfaceVariant, labelColor = TextSecondary
+                        ),
+                        border = null,
+                        modifier = Modifier.height(26.dp)
+                    )
+                }
+                FilledTonalIconButton(
+                    onClick = onPlay,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = RecordRed, contentColor = Color.White
+                    ),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        if (isPlaying) stringResource(R.string.action_pause) else stringResource(R.string.action_play)
+                    )
+                }
+                IconButton(onClick = onShare) {
+                    Icon(Icons.Default.Share, stringResource(R.string.action_share), tint = TextSecondary)
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, stringResource(R.string.action_delete), tint = RecordRed)
+                }
+            }
         }
     }
 
@@ -384,57 +685,105 @@ class MainActivity : FragmentActivity() {
         var pin by remember { mutableStateOf("") }
         var excluded by remember { mutableStateOf(lock.excludedNumbers) }
         var recordAll by remember { mutableStateOf(lock.recordAll) }
+        var language by remember { mutableStateOf(lock.appLanguage) }
         val ctx = LocalContext.current
+        val languageOptions = listOf(
+            "" to stringResource(R.string.lang_system),
+            "en" to stringResource(R.string.lang_english),
+            "ar" to stringResource(R.string.lang_arabic),
+            "de" to stringResource(R.string.lang_german)
+        )
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2145)),
-            shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()
+            colors = CardDefaults.cardColors(containerColor = Surface),
+            shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()
         ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Settings", color = Color.White, fontSize = 17.sp)
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    stringResource(R.string.settings_title),
+                    color = TextPrimary, fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Record all calls automatically", color = Color.White, modifier = Modifier.weight(1f))
+                    Text(
+                        stringResource(R.string.settings_record_all),
+                        color = TextPrimary, modifier = Modifier.weight(1f)
+                    )
                     Switch(checked = recordAll, onCheckedChange = {
                         recordAll = it; lock.recordAll = it
                     })
                 }
+                Text(
+                    stringResource(R.string.settings_language),
+                    color = TextPrimary, fontWeight = FontWeight.SemiBold
+                )
+                Column {
+                    languageOptions.forEach { (code, label) ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    language = code
+                                    changeLanguage(code)
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = language == code,
+                                onClick = {
+                                    language = code
+                                    changeLanguage(code)
+                                }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(label, color = TextPrimary)
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = excluded, onValueChange = { excluded = it },
-                    label = { Text("Do not record these numbers (comma separated)") },
+                    label = { Text(stringResource(R.string.settings_excluded_label)) },
                     modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White, unfocusedTextColor = Color.White
+                        focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary
                     )
                 )
                 OutlinedTextField(
                     value = pin, onValueChange = { pin = it.filter(Char::isDigit).take(8) },
-                    label = { Text("Set / change PIN (min 4 digits)") },
+                    label = { Text(stringResource(R.string.settings_pin_label)) },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White, unfocusedTextColor = Color.White
+                        focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary
                     )
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        lock.excludedNumbers = excluded
-                        if (pin.length >= 4) {
-                            lock.setPin(pin)
-                            Toast.makeText(ctx, "PIN saved", Toast.LENGTH_SHORT).show()
-                        }
-                        onClose()
-                    }) { Text("Save") }
-                    OutlinedButton(onClick = { openTelegram() }) {
-                        Icon(Icons.Default.Send, null, tint = Color(0xFF2AABEE))
+                    Button(
+                        onClick = {
+                            lock.excludedNumbers = excluded
+                            if (pin.length >= 4) {
+                                lock.setPin(pin)
+                                Toast.makeText(ctx, getString(R.string.toast_pin_saved), Toast.LENGTH_SHORT).show()
+                            }
+                            onClose()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RecordRed)
+                    ) { Text(stringResource(R.string.save)) }
+                    OutlinedButton(
+                        onClick = { openTelegram() },
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(Icons.Default.Send, null, tint = AccentBlue, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Telegram: @DramaBySyria")
+                        Text(stringResource(R.string.telegram_handle))
                     }
                 }
                 Text(
-                    "To record WhatsApp / Telegram calls: open \"VoIP access\" above and " +
-                        "enable Call Recorder in Accessibility. " +
-                        "To keep it running in the background: allow the battery exception.",
-                    color = Color(0xFF9AA3C7), fontSize = 12.sp
+                    stringResource(R.string.settings_voip_hint),
+                    color = TextSecondary, style = MaterialTheme.typography.bodySmall
                 )
             }
         }

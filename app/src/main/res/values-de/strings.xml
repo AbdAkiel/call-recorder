@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Anruf-Rekorder</string>
+    <string name="telegram_url">https://t.me/DramaBySyria</string>
+
+    <string name="lock_title">Anruf-Rekorder</string>
+    <string name="lock_subtitle">Gib deine PIN ein, um deine Aufnahmen zu öffnen</string>
+    <string name="lock_pin_label">PIN</string>
+    <string name="lock_wrong_pin">Falsche PIN, bitte erneut versuchen</string>
+    <string name="lock_unlock">Entsperren</string>
+    <string name="lock_fingerprint">Mit Fingerabdruck entsperren</string>
+    <string name="lock_biometric_title">Anruf-Rekorder</string>
+    <string name="lock_biometric_subtitle">Mit Fingerabdruck entsperren</string>
+    <string name="lock_biometric_negative">PIN verwenden</string>
+
+    <string name="status_recording_now">Aufnahme läuft</string>
+    <string name="status_auto_on">Automatische Aufnahme ist an</string>
+    <string name="status_count">%1$d Aufnahmen</string>
+    <string name="status_desc">SIM-Anrufe sowie WhatsApp, Telegram, Messenger und mehr. Dateien sind AES-256-verschlüsselt und nur in dieser App abspielbar.</string>
+    <string name="btn_permissions">Berechtigungen</string>
+    <string name="btn_voip">VoIP-Zugriff</string>
+    <string name="btn_battery">Akku</string>
+    <string name="warn_permissions">Erteile alle Berechtigungen, sonst startet die automatische Aufnahme nicht.</string>
+
+    <string name="setup_title">Einrichtung abschließen</string>
+    <string name="setup_permissions">Berechtigungen</string>
+    <string name="setup_permissions_desc">Mikrofon, Telefonstatus, Anrufliste und Kontakte</string>
+    <string name="setup_voip">VoIP-Aufnahme</string>
+    <string name="setup_voip_desc">WhatsApp- und Telegram-Anrufe aufnehmen</string>
+    <string name="setup_battery">Im Hintergrund laufen</string>
+    <string name="setup_battery_desc">Akku-Ausnahme erlauben, damit die Aufnahme nie stoppt</string>
+    <string name="setup_done">Fertig</string>
+
+    <string name="recordings_title">Aufnahmen</string>
+    <string name="recordings_refresh">Aktualisieren</string>
+    <string name="recordings_empty_title">Noch keine Aufnahmen</string>
+    <string name="recordings_empty_desc">Führe einen Anruf oder nimm einen entgegen – er erscheint hier automatisch.</string>
+
+    <string name="delete_title">Aufnahme löschen?</string>
+    <string name="delete_text">Das kann nicht rückgängig gemacht werden. Die verschlüsselte Datei wird gelöscht.</string>
+    <string name="delete_confirm">Löschen</string>
+    <string name="cancel">Abbrechen</string>
+    <string name="save">Speichern</string>
+    <string name="settings_title">Einstellungen</string>
+    <string name="settings_record_all">Alle Anrufe automatisch aufnehmen</string>
+    <string name="settings_excluded_label">Diese Nummern nicht aufnehmen (durch Komma getrennt)</string>
+    <string name="settings_pin_label">PIN festlegen / ändern (mind. 4 Ziffern)</string>
+    <string name="settings_language">Sprache</string>
+    <string name="lang_system">Systemstandard</string>
+    <string name="lang_english">English</string>
+    <string name="lang_arabic">العربية</string>
+    <string name="lang_german">Deutsch</string>
+    <string name="settings_voip_hint">Für WhatsApp-/Telegram-Anrufe: Öffne oben „VoIP-Zugriff“ und aktiviere den Anruf-Rekorder unter Bedienungshilfen. Für den Hintergrundbetrieb: Akku-Ausnahme erlauben.</string>
+    <string name="toast_pin_saved">PIN gespeichert</string>
+    <string name="toast_decrypt_fail">Aufnahme konnte nicht entschlüsselt werden</string>
+    <string name="toast_play_fail">Aufnahme konnte nicht abgespielt werden</string>
+    <string name="toast_battery">Bitte die Akku-Optimierungs-Ausnahme manuell erlauben</string>
+    <string name="share_title">Aufnahme teilen</string>
+    <string name="action_play">Abspielen</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_share">Teilen</string>
+    <string name="action_delete">Löschen</string>
+    <string name="action_settings">Einstellungen</string>
+    <string name="action_telegram">Telegram</string>
+    <string name="telegram_handle">Telegram: @DramaBySyria</string>
+</resources>

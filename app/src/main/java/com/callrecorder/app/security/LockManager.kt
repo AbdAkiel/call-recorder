@@ -53,6 +53,11 @@ class LockManager(context: Context) {
     }
 
     // ---- settings (plain prefs are fine: no secrets here) ----
+    /** App language override: "" = system default, otherwise "en", "ar" or "de". */
+    var appLanguage: String
+        get() = settings.getString("app_language", "") ?: ""
+        set(v) = settings.edit().putString("app_language", v).apply()
+
     var recordAll: Boolean
         get() = settings.getBoolean("record_all", true)
         set(v) = settings.edit().putBoolean("record_all", v).apply()

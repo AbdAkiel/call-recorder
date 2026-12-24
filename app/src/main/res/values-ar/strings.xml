@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">مسجل المكالمات</string>
+    <string name="telegram_url">https://t.me/DramaBySyria</string>
+
+    <string name="lock_title">مسجل المكالمات</string>
+    <string name="lock_subtitle">أدخل رمز PIN لفتح تسجيلاتك</string>
+    <string name="lock_pin_label">رمز PIN</string>
+    <string name="lock_wrong_pin">رمز خاطئ، حاول مرة أخرى</string>
+    <string name="lock_unlock">فتح</string>
+    <string name="lock_fingerprint">فتح بالبصمة</string>
+    <string name="lock_biometric_title">مسجل المكالمات</string>
+    <string name="lock_biometric_subtitle">فتح بالبصمة</string>
+    <string name="lock_biometric_negative">استخدام PIN</string>
+
+    <string name="status_recording_now">جارٍ التسجيل الآن</string>
+    <string name="status_auto_on">التسجيل التلقائي مفعّل</string>
+    <string name="status_count">%1$d تسجيلات</string>
+    <string name="status_desc">مكالمات SIM بالإضافة إلى واتساب وتيليجرام وماسنجر وغيرها. الملفات مشفرة AES-256 ولا تُشغَّل إلا داخل هذا التطبيق.</string>
+    <string name="btn_permissions">الأذونات</string>
+    <string name="btn_voip">تسجيل VoIP</string>
+    <string name="btn_battery">البطارية</string>
+    <string name="warn_permissions">امنح كل الأذونات، وإلا لن يبدأ التسجيل التلقائي.</string>
+
+    <string name="setup_title">أكمل الإعداد</string>
+    <string name="setup_permissions">الأذونات</string>
+    <string name="setup_permissions_desc">الميكروفون وحالة الهاتف وسجل المكالمات وجهات الاتصال</string>
+    <string name="setup_voip">تسجيل VoIP</string>
+    <string name="setup_voip_desc">تسجيل مكالمات واتساب وتيليجرام</string>
+    <string name="setup_battery">العمل في الخلفية</string>
+    <string name="setup_battery_desc">اسمح باستثناء البطارية حتى لا يتوقف التسجيل</string>
+    <string name="setup_done">تم</string>
+
+    <string name="recordings_title">التسجيلات</string>
+    <string name="recordings_refresh">تحديث</string>
+    <string name="recordings_empty_title">لا توجد تسجيلات بعد</string>
+    <string name="recordings_empty_desc">أجرِ مكالمة أو استقبلها وستظهر هنا تلقائياً.</string>
+
+    <string name="delete_title">حذف التسجيل؟</string>
+    <string name="delete_text">لا يمكن التراجع عن هذا. سيتم حذف الملف المشفر.</string>
+    <string name="delete_confirm">حذف</string>
+    <string name="cancel">إلغاء</string>
+    <string name="save">حفظ</string>
+    <string name="settings_title">الإعدادات</string>
+    <string name="settings_record_all">تسجيل كل المكالمات تلقائياً</string>
+    <string name="settings_excluded_label">لا تسجل هذه الأرقام (مفصولة بفاصلة)</string>
+    <string name="settings_pin_label">تعيين / تغيير PIN (4 أرقام على الأقل)</string>
+    <string name="settings_language">اللغة</string>
+    <string name="lang_system">لغة النظام</string>
+    <string name="lang_english">English</string>
+    <string name="lang_arabic">العربية</string>
+    <string name="lang_german">Deutsch</string>
+    <string name="settings_voip_hint">لتسجيل مكالمات واتساب / تيليجرام: افتح «تسجيل VoIP» بالأعلى وفعّل مسجل المكالمات في إمكانية الوصول. وللاستمرار بالعمل في الخلفية: اسمح باستثناء البطارية.</string>
+    <string name="toast_pin_saved">تم حفظ PIN</string>
+    <string name="toast_decrypt_fail">تعذر فك تشفير التسجيل</string>
+    <string name="toast_play_fail">تعذر تشغيل التسجيل</string>
+    <string name="toast_battery">اسمح باستثناء تحسين البطارية يدوياً</string>
+    <string name="share_title">مشاركة التسجيل</string>
+    <string name="action_play">تشغيل</string>
+    <string name="action_pause">إيقاف مؤقت</string>
+    <string name="action_share">مشاركة</string>
+    <string name="action_delete">حذف</string>
+    <string name="action_settings">الإعدادات</string>
+    <string name="action_telegram">تيليجرام</string>
+    <string name="telegram_handle">تيليجرام: @DramaBySyria</string>
+</resources>
