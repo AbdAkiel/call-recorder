@@ -59,6 +59,7 @@ import com.callrecorder.app.recording.RecordingService
 import com.callrecorder.app.security.CryptoManager
 import com.callrecorder.app.security.LockManager
 import com.callrecorder.app.shizuku.ShizukuCapture
+import com.callrecorder.app.adb.AdbDiscovery
 import com.callrecorder.app.adb.AdbShellCapture
 import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.update.UpdateChecker
@@ -871,6 +872,37 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
+     * Parses a "host:port" address as shown on the wireless-debugging
+     * pairing sheet (e.g. "192.168.1.5:37123", or "[fd00::1]:37123").
+     * Returns null when the text is not a valid host:port.
+     */
+    private fun parseHostPort(input: String): AdbDiscovery.Endpoint? {
+        val text = input.trim()
+        if (text.isEmpty()) return null
+        return try {
+            if (text.startsWith("[")) {
+                val close = text.indexOf(']')
+                if (close < 0) return null
+                val host = text.substring(1, close)
+                val rest = text.substring(close + 1)
+                if (!rest.startsWith(":")) return null
+                val port = rest.substring(1).toInt()
+                if (host.isEmpty() || port !in 1..65535) null
+                else AdbDiscovery.Endpoint(host, port)
+            } else {
+                val idx = text.lastIndexOf(':')
+                if (idx <= 0) return null
+                val host = text.substring(0, idx)
+                val port = text.substring(idx + 1).toInt()
+                if (host.isEmpty() || port !in 1..65535) null
+                else AdbDiscovery.Endpoint(host, port)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
      * One-time pairing of the built-in ADB client with the phone's own
      * wireless debugging. The user opens Wireless debugging in
      * Developer options, taps "Pair device with pairing code", and
@@ -881,6 +913,7 @@ class MainActivity : FragmentActivity() {
     @Composable
     private fun AdbPairDialog(onDismiss: () -> Unit, onPaired: () -> Unit) {
         var code by remember { mutableStateOf("") }
+        var hostPort by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
         val ctx = LocalContext.current
@@ -918,6 +951,19 @@ class MainActivity : FragmentActivity() {
                             focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary
                         )
                     )
+                    OutlinedTextField(
+                        value = hostPort,
+                        onValueChange = { hostPort = it.trim().take(64); error = null },
+                        label = { Text(stringResource(R.string.adb_pair_host_label)) },
+                        placeholder = { Text(stringResource(R.string.adb_pair_host_placeholder)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary
+                        )
+                    )
                     if (error != null) {
                         Text(error!!, color = RecordRed, style = MaterialTheme.typography.bodySmall)
                     }
@@ -930,11 +976,16 @@ class MainActivity : FragmentActivity() {
                 TextButton(
                     enabled = code.length == 6 && !busy,
                     onClick = {
+                        val manual = if (hostPort.isBlank()) null else parseHostPort(hostPort)
+                        if (hostPort.isNotBlank() && manual == null) {
+                            error = ctx.getString(R.string.adb_pair_host_invalid)
+                            return@TextButton
+                        }
                         busy = true
                         error = null
                         Thread {
                             val result = try {
-                                AdbShellCapture.pair(ctx, code)
+                                AdbShellCapture.pair(ctx, code, manual)
                             } catch (t: Throwable) {
                                 AdbShellCapture.PairOutcome(
                                     false, "${t.javaClass.simpleName}: ${t.message}"

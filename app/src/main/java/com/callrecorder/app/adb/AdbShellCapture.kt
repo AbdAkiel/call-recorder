@@ -1,6 +1,7 @@
 package com.callrecorder.app.adb
 
 import android.content.Context
+import com.callrecorder.app.Diagnostics
 import io.github.muntashirakon.adb.AdbPairingRequiredException
 import io.github.muntashirakon.adb.AdbStream
 import java.io.File
@@ -125,11 +126,38 @@ object AdbShellCapture {
      * advertised and [code] is the 6-digit code on screen. Blocking;
      * call on a worker thread. On success the app is paired AND
      * connected, so recording can start at once.
+     *
+     * [manualEndpoint] bypasses mDNS discovery entirely: the pairing
+     * sheet shows the IP address and port next to the code, and the
+     * user can type them in. Use it whenever discovery fails — the
+     * pairing service is advertised only while the pairing sheet is
+     * in the foreground, so by the time the user returns to this app
+     * the advertisement is usually already gone.
      */
-    fun pair(context: Context, code: String): PairOutcome {
+    fun pair(
+        context: Context,
+        code: String,
+        manualEndpoint: AdbDiscovery.Endpoint? = null
+    ): PairOutcome {
         AdbConnectionManager.init(context)
-        val endpoint = AdbDiscovery.findPairing(context)
-            ?: return PairOutcome(false, "pairing service not found")
+        val endpoint = manualEndpoint ?: run {
+            val (found, report) = AdbDiscovery.findPairing(context)
+            Diagnostics.log(
+                context, "adb-pair",
+                "discovery rounds=${report.rounds} found=${report.servicesFound} " +
+                    "resolveFailures=${report.resolveFailures} " +
+                    "errors=${report.discoveryErrors} " +
+                    "elapsedMs=${report.elapsedMs}" +
+                    (found?.let { " -> ${it.host}:${it.port}" } ?: " -> none")
+            )
+            found
+        } ?: return PairOutcome(false, "pairing service not found")
+        if (manualEndpoint != null) {
+            Diagnostics.log(
+                context, "adb-pair",
+                "manual endpoint ${endpoint.host}:${endpoint.port}"
+            )
+        }
         val hosts = listOf(endpoint.host, "127.0.0.1").distinct()
         var lastError: String? = null
         for (host in hosts) {
@@ -140,6 +168,7 @@ object AdbShellCapture {
                 }
                 AdbConnectionManager.setPaired(context, true)
                 return if (ensureConnected(context)) {
+                    Diagnostics.log(context, "adb-pair", "paired via $host:${endpoint.port}")
                     PairOutcome(true, "paired")
                 } else {
                     PairOutcome(false, lastDetail ?: "paired but connect failed")
@@ -148,6 +177,7 @@ object AdbShellCapture {
                 lastError = "${t.javaClass.simpleName}: ${t.message}"
             }
         }
+        Diagnostics.log(context, "adb-pair", "failed: ${lastError ?: "pairing failed"}")
         return PairOutcome(false, lastError ?: "pairing failed")
     }
 

@@ -43,10 +43,13 @@
     <string name="setup_adb_desc_connected">Verbunden — Anrufe werden beidseitig aufgenommen, ohne extra App.</string>
     <string name="btn_adb">Koppeln</string>
     <string name="adb_pair_title">Eingebautes ADB koppeln</string>
-    <string name="adb_pair_steps">1. Entwickleroptionen → Drahtloses Debugging öffnen und einschalten.\n2. Auf „Gerät mit Kopplungscode koppeln“ tippen und den 6-stelligen Code merken.\n3. Code unten eingeben und auf Verbinden tippen. Einmalige Einrichtung — die App bleibt danach gekoppelt.</string>
+    <string name="adb_pair_steps">1. Entwickleroptionen → Drahtloses Debugging öffnen und einschalten.\n2. Auf „Gerät mit Kopplungscode koppeln“ tippen und den 6-stelligen Code merken — sowie die IP-Adresse und den Port, die auf diesem Bildschirm stehen.\n3. Code unten eingeben und auf Verbinden tippen. Einmalige Einrichtung — die App bleibt danach gekoppelt.\nFalls die automatische Kopplung fehlschlägt, auch IP-Adresse und Port vom Kopplungsbildschirm unten eingeben und erneut versuchen.</string>
     <string name="adb_open_settings">Entwickleroptionen öffnen</string>
     <string name="adb_open_settings_failed">Entwickleroptionen konnten nicht geöffnet werden. Öffne sie manuell unter Einstellungen → Entwickleroptionen.</string>
     <string name="adb_pair_code_label">6-stelliger Kopplungscode</string>
+    <string name="adb_pair_host_label">IP-Adresse &amp; Port (optional)</string>
+    <string name="adb_pair_host_placeholder">z. B. 192.168.1.5:37123</string>
+    <string name="adb_pair_host_invalid">Adresse als IP:Port eingeben, z. B. 192.168.1.5:37123</string>
     <string name="adb_pair_connect">Verbinden</string>
     <string name="adb_pair_failed">Kopplung fehlgeschlagen: %1$s. Prüfe den Code und dass drahtloses Debugging eingeschaltet ist, und versuche es erneut.</string>
     <string name="settings_shizuku_hint">Beidseitige Aufnahme braucht die laufende Shizuku-App. Starte Shizuku einmal (drahtloses Debugging oder PC), erlaube den Anruf-Rekorder, und beide Seiten jedes Anrufs werden aufgenommen.</string>

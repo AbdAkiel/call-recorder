@@ -43,10 +43,13 @@
     <string name="setup_adb_desc_connected">متصل — المكالمات تُسجَّل من الطرفين، بدون تطبيق إضافي.</string>
     <string name="btn_adb">اقتران</string>
     <string name="adb_pair_title">اقتران ADB المدمج</string>
-    <string name="adb_pair_steps">١. افتح خيارات المطوّر ← تصحيح الأخطاء اللاسلكي وفعّله.\n٢. اضغط «إقران جهاز برمز الاقتران» واحفظ الرمز المكوّن من ٦ أرقام.\n٣. اكتب الرمز أدناه واضغط «اتصال». هذا الإعداد لمرة واحدة فقط — يبقى التطبيق مقترناً بعدها.</string>
+    <string name="adb_pair_steps">١. افتح خيارات المطوّر ← تصحيح الأخطاء اللاسلكي وفعّله.\n٢. اضغط «إقران جهاز برمز الاقتران» واحفظ الرمز المكوّن من ٦ أرقام — وعنوان IP والمنفذ الظاهرين على نفس الشاشة.\n٣. اكتب الرمز أدناه واضغط «اتصال». هذا الإعداد لمرة واحدة فقط — يبقى التطبيق مقترناً بعدها.\nإذا فشل الاقتران التلقائي، اكتب عنوان IP والمنفذ من شاشة الاقتران في الحقل أدناه وحاول مجدداً.</string>
     <string name="adb_open_settings">فتح خيارات المطوّر</string>
     <string name="adb_open_settings_failed">تعذّر فتح خيارات المطوّر. افتح الإعدادات ← خيارات المطوّر يدوياً.</string>
     <string name="adb_pair_code_label">رمز الاقتران (٦ أرقام)</string>
+    <string name="adb_pair_host_label">عنوان IP والمنفذ (اختياري)</string>
+    <string name="adb_pair_host_placeholder">مثال: 192.168.1.5:37123</string>
+    <string name="adb_pair_host_invalid">اكتب العنوان بصيغة IP:port، مثال: 192.168.1.5:37123</string>
     <string name="adb_pair_connect">اتصال</string>
     <string name="adb_pair_failed">فشل الاقتران: %1$s. تأكد من الرمز وأن تصحيح الأخطاء اللاسلكي مفعّل، ثم حاول مجدداً.</string>
     <string name="settings_shizuku_hint">تسجيل طرفي المكالمة يحتاج تطبيق Shizuku يعمل. شغّل Shizuku مرة واحدة (تصحيح لاسلكي أو كمبيوتر)، واسمح لمسجل المكالمات عندما يُطلب، وسيتم تسجيل طرفي كل مكالمة.</string>
