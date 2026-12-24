@@ -23,7 +23,7 @@ android {
     }
 
     // One fixed signing key for every build (CI decodes release.keystore from
-    // the KEYSTORE_BASE64 secret). Without this, each CI runner signs with a
+    // the KEYSTORE_PASSWORD secret being set). Without this, each CI runner signs with a
     // fresh debug key and Android refuses to update the installed app.
     signingConfigs {
         create("release") {
@@ -44,13 +44,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (System.getenv("KEYSTORE_BASE64") != null) {
+            if (System.getenv("KEYSTORE_PASSWORD") != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
         debug {
             isMinifyEnabled = false
-            if (System.getenv("KEYSTORE_BASE64") != null) {
+            if (System.getenv("KEYSTORE_PASSWORD") != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
