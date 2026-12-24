@@ -1,0 +1,103 @@
+package com.callrecorder.app.voip
+
+import android.accessibilityservice.AccessibilityService
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import com.callrecorder.app.recording.RecordingService
+import com.callrecorder.app.security.LockManager
+
+/**
+ * VoIP calls (WhatsApp / Telegram / Messenger / Instagram / Duo / Skype /
+ * Viber / IMO / Snapchat): these apps expose no recording API, so the only
+ * practical route is to detect their in-call screen and record via the
+ * microphone + speaker (VOICE_COMMUNICATION in RecordingService).
+ *
+ * Detection: a window from a known VoIP package whose visible text contains
+ * a call keyword ("Calling", "Ongoing call", "End call", "مكالمة", …).
+ * Opening a normal chat does NOT match, so it does not start recording.
+ * When the call screen disappears, recording stops.
+ *
+ * Honest limitation (also in the README): quality depends on the device
+ * and on speaker volume, and it is lower than a direct SIM-call recording.
+ */
+class VoipAccessibilityService : AccessibilityService() {
+
+    private val voipApps = mapOf(
+        "com.whatsapp" to "WhatsApp",
+        "org.telegram.messenger" to "Telegram",
+        "org.telegram.messenger.web" to "Telegram",
+        "com.facebook.orca" to "Messenger",
+        "com.facebook.katana" to "Facebook",
+        "com.instagram.android" to "Instagram",
+        "com.google.android.apps.tachyon" to "Google Meet",
+        "com.skype.raider" to "Skype",
+        "com.viber.voip" to "Viber",
+        "com.snapchat.android" to "Snapchat",
+        "imo.android.imoim" to "IMO"
+    )
+
+    private val callKeywords = listOf(
+        "calling", "ongoing call", "end call", "on call", "in call",
+        "voice call", "video call", "مكالمة", "جارٍ الاتصال", "إنهاء المكالمة"
+    )
+
+    private var activeApp: String? = null
+    private var lastSeenCallScreen = 0L
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        ) return
+
+        val pkg = event.packageName?.toString() ?: return
+        val appName = voipApps[pkg] ?: run {
+            // Left the VoIP app while recording a VoIP call -> stop.
+            if (activeApp != null && RecordingService.isRecording &&
+                RecordingService.currentType != "SIM"
+            ) {
+                RecordingService.stop(this)
+                activeApp = null
+            }
+            return
+        }
+
+        val lock = LockManager(this)
+        if (!lock.recordAll) return
+
+        val root = rootInActiveWindow
+        val inCall = root != null && nodeContainsCallKeyword(root)
+        val now = System.currentTimeMillis()
+
+        if (inCall) {
+            lastSeenCallScreen = now
+            if (!RecordingService.isRecording) {
+                activeApp = appName
+                RecordingService.start(this, null, appName, "$appName call")
+            }
+        } else if (activeApp != null && RecordingService.isRecording &&
+            RecordingService.currentType != "SIM" && now - lastSeenCallScreen > 3000
+        ) {
+            // Call screen gone for >3s -> call ended.
+            RecordingService.stop(this)
+            activeApp = null
+        }
+    }
+
+    private fun nodeContainsCallKeyword(node: AccessibilityNodeInfo): Boolean {
+        val text = StringBuilder()
+        collectText(node, text, 0)
+        val lower = text.toString().lowercase()
+        return callKeywords.any { lower.contains(it) }
+    }
+
+    private fun collectText(node: AccessibilityNodeInfo, out: StringBuilder, depth: Int) {
+        if (depth > 12) return
+        node.text?.let { out.append(it).append(' ') }
+        node.contentDescription?.let { out.append(it).append(' ') }
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { collectText(it, out, depth + 1) }
+        }
+    }
+
+    override fun onInterrupt() {}
+}
