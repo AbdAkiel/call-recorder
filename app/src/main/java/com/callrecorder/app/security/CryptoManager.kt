@@ -113,7 +113,9 @@ class CryptoManager(private val context: Context) {
      * of vanishing into a bare catch — the old version swallowed the
      * exception, which is why the 2026-12-24 save failures were undiagnosable.
      * On failure the raw file is deliberately left in place: the orphan
-     * recovery sweep picks it up on the next launch.
+     * recovery sweep picks it up on the next launch. (1.1.7: run #26
+     * published version.json + the debug APK but the release APK upload
+     * missed, so this commit re-triggers the workflow.)
      */
     fun encryptFile(input: File, output: File): Boolean {
         val plain: ByteArray = try {
