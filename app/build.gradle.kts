@@ -8,6 +8,12 @@ android {
     namespace = "com.callrecorder.app"
     compileSdk = 34
 
+    buildFeatures {
+        // Needed: the updater code reads BuildConfig.VERSION_CODE / VERSION_NAME.
+        // AGP 8.5+ does not generate BuildConfig unless this is enabled.
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "com.callrecorder.app"
         minSdk = 26
