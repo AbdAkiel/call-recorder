@@ -50,6 +50,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.callrecorder.app.recording.Recording
 import com.callrecorder.app.recording.RecordingRepository
 import com.callrecorder.app.recording.RecordingService
@@ -315,6 +318,18 @@ class MainActivity : FragmentActivity() {
         }
 
         fun refresh() { recordings = repo.loadAll() }
+
+        // Reload the list whenever the app comes back to the foreground:
+        // a call that ended while the app was in the background has just
+        // been saved, and the user expects to see it right away.
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) refresh()
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
 
         fun stopPlayback() {
             try { mediaPlayer?.stop() } catch (_: Exception) {}
