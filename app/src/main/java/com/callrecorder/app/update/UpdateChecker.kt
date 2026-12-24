@@ -31,9 +31,10 @@ data class UpdateInfo(
 
 object UpdateChecker {
 
-    /** Direct link to version.json (published by CI with every build). */
+    /** Direct link to version.json, served by the Cloudflare Worker
+     *  (it proxies the private repo's latest release, no GitHub login). */
     const val VERSION_URL =
-        "https://github.com/AbdAkiel/call-recorder/releases/download/latest/version.json"
+        "https://call-recorder-updates.abdakeel11.workers.dev/version.json"
 
     private const val APK_NAME = "call-recorder-update.apk"
     private var downloadId: Long = -1L
