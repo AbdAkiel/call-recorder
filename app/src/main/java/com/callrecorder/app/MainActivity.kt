@@ -53,6 +53,8 @@ import com.callrecorder.app.recording.RecordingRepository
 import com.callrecorder.app.recording.RecordingService
 import com.callrecorder.app.security.CryptoManager
 import com.callrecorder.app.security.LockManager
+import com.callrecorder.app.update.UpdateChecker
+import com.callrecorder.app.update.UpdateInfo
 import java.io.File
 import java.util.Locale
 
@@ -248,6 +250,25 @@ class MainActivity : FragmentActivity() {
         var showSettings by remember { mutableStateOf(false) }
         var showDelete by remember { mutableStateOf<Recording?>(null) }
         var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+        var pendingUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+        val ctx = LocalContext.current
+
+        // Automatic update check once per session (silent when up to date).
+        LaunchedEffect(unlocked) {
+            if (unlocked) {
+                UpdateChecker.check(ctx) { info -> if (info != null) pendingUpdate = info }
+            }
+        }
+
+        fun checkForUpdates(manual: Boolean) {
+            Toast.makeText(ctx, getString(R.string.update_checking), Toast.LENGTH_SHORT).show()
+            UpdateChecker.check(ctx) { info ->
+                if (info != null) pendingUpdate = info
+                else if (manual) {
+                    Toast.makeText(ctx, getString(R.string.update_no_update), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
 
         fun refresh() { recordings = repo.loadAll() }
 
@@ -491,7 +512,10 @@ class MainActivity : FragmentActivity() {
 
                 if (showSettings) {
                     Spacer(Modifier.height(16.dp))
-                    SettingsPanel(onClose = { showSettings = false; refresh() })
+                    SettingsPanel(
+                        onClose = { showSettings = false; refresh() },
+                        onCheckUpdates = { checkForUpdates(true) }
+                    )
                 }
 
                 Spacer(Modifier.height(20.dp))
@@ -553,6 +577,31 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             }
+        }
+
+        pendingUpdate?.let { info ->
+            AlertDialog(
+                onDismissRequest = { pendingUpdate = null },
+                title = { Text(stringResource(R.string.update_title)) },
+                text = {
+                    Text(
+                        stringResource(
+                            R.string.update_available,
+                            info.versionName,
+                            BuildConfig.VERSION_NAME
+                        ) + if (info.notes.isNotBlank()) "\n\n${info.notes}" else ""
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingUpdate = null
+                        UpdateChecker.downloadAndInstall(ctx, info)
+                    }) { Text(stringResource(R.string.update_install), color = RecordRed) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingUpdate = null }) { Text(stringResource(R.string.update_later)) }
+                }
+            )
         }
 
         showDelete?.let { rec ->
@@ -681,7 +730,7 @@ class MainActivity : FragmentActivity() {
     }
 
     @Composable
-    private fun SettingsPanel(onClose: () -> Unit) {
+    private fun SettingsPanel(onClose: () -> Unit, onCheckUpdates: () -> Unit) {
         var pin by remember { mutableStateOf("") }
         var excluded by remember { mutableStateOf(lock.excludedNumbers) }
         var recordAll by remember { mutableStateOf(lock.recordAll) }
@@ -711,6 +760,22 @@ class MainActivity : FragmentActivity() {
                     Switch(checked = recordAll, onCheckedChange = {
                         recordAll = it; lock.recordAll = it
                     })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(R.string.update_check),
+                            color = TextPrimary, fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "v${BuildConfig.VERSION_NAME}",
+                            color = TextSecondary, style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCheckUpdates,
+                        shape = RoundedCornerShape(16.dp)
+                    ) { Text(stringResource(R.string.update_check)) }
                 }
                 Text(
                     stringResource(R.string.settings_language),

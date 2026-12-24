@@ -63,4 +63,15 @@
     <string name="action_settings">Einstellungen</string>
     <string name="action_telegram">Telegram</string>
     <string name="telegram_handle">Telegram: @DramaBySyria</string>
+
+    <string name="update_title">Update verfügbar</string>
+    <string name="update_available">Version %1$s ist verfügbar. Du hast %2$s.</string>
+    <string name="update_downloading">Update wird heruntergeladen…</string>
+    <string name="update_no_update">Du hast die neueste Version.</string>
+    <string name="update_check">Auf Updates prüfen</string>
+    <string name="update_checking">Suche nach Updates…</string>
+    <string name="update_install">Aktualisieren</string>
+    <string name="update_later">Später</string>
+    <string name="update_error">Update-Prüfung fehlgeschlagen. Verbindung prüfen und erneut versuchen.</string>
+    <string name="update_permission_needed">Erlaube die Installation von Apps aus dieser App und tippe dann erneut auf Aktualisieren.</string>
 </resources>

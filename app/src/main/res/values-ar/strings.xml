@@ -63,4 +63,15 @@
     <string name="action_settings">الإعدادات</string>
     <string name="action_telegram">تيليجرام</string>
     <string name="telegram_handle">تيليجرام: @DramaBySyria</string>
+
+    <string name="update_title">تحديث متوفر</string>
+    <string name="update_available">النسخة %1$s متوفرة. نسختك الحالية %2$s.</string>
+    <string name="update_downloading">جارٍ تنزيل التحديث…</string>
+    <string name="update_no_update">لديك أحدث نسخة.</string>
+    <string name="update_check">التحقق من وجود تحديثات</string>
+    <string name="update_checking">جارٍ التحقق من وجود تحديثات…</string>
+    <string name="update_install">تحديث</string>
+    <string name="update_later">لاحقاً</string>
+    <string name="update_error">تعذر التحقق من وجود تحديثات. تحقق من الاتصال وحاول مجدداً.</string>
+    <string name="update_permission_needed">اسمح بتثبيت التطبيقات من هذا التطبيق، ثم اضغط تحديث مجدداً.</string>
 </resources>
