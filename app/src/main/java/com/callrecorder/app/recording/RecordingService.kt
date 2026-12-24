@@ -22,10 +22,17 @@ import java.util.UUID
  * Foreground service that does the actual recording.
  *
  * Audio source order (first one that works wins — Android blocks VOICE_CALL
- * on many modern Samsung / Xiaomi devices, so we fall back gracefully):
- *   1. VOICE_CALL      — direct line audio, best for SIM calls when allowed
- *   2. VOICE_COMMUNICATION — mic + speaker, best for VoIP calls
- *   3. MIC             — last resort, still captures both sides via speaker
+ * on many modern Samsung / Xiaomi devices, so we fall back gracefully).
+ * The order depends on the call type, because the fallbacks behave
+ * differently: VOICE_COMMUNICATION applies acoustic echo cancellation,
+ * which deliberately removes the loudspeaker's output (the other party)
+ * from the mic stream — so speakerphone can never work with it. MIC has
+ * no echo cancellation, so with speakerphone on it hears the other party
+ * through the speaker. Hence:
+ *   SIM calls:  VOICE_CALL → MIC → VOICE_COMMUNICATION
+ *   VoIP calls: VOICE_CALL → VOICE_COMMUNICATION → MIC (VoIP is tuned
+ *                 for VOICE_COMMUNICATION, and speakerphone is not the
+ *                 way those calls are normally heard)
  *
  * No beep and no announcement is played (per owner instruction).
  * The service shows only a minimal silent foreground notification to the
@@ -173,11 +180,24 @@ class RecordingService : Service() {
         rawFile = File(CryptoManager(this).tempDir(), UUID.randomUUID().toString() + ".m4a")
 
         // Try sources in order until one starts without throwing.
-        val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_CALL,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.MIC
-        )
+        // SIM calls try MIC before VOICE_COMMUNICATION: VOICE_COMMUNICATION
+        // applies echo cancellation that strips the loudspeaker (the other
+        // party) from the mic stream, so speakerphone can never work with
+        // it; MIC has no echo cancellation and hears the other party
+        // through the speaker. VoIP keeps VOICE_COMMUNICATION second.
+        val sources = if (type == "SIM") {
+            listOf(
+                MediaRecorder.AudioSource.VOICE_CALL,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            )
+        } else {
+            listOf(
+                MediaRecorder.AudioSource.VOICE_CALL,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.MIC
+            )
+        }
         var started = false
         for (source in sources) {
             var rec: MediaRecorder? = null
