@@ -40,7 +40,7 @@ android {
         compose = true
     }
     composeOptions {
-        kotlinCompilerExtensionVersion = "1.9.24"
+        kotlinCompilerExtensionVersion = "2.0.21"
     }
     packaging {
         resources {
