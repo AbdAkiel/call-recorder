@@ -74,4 +74,7 @@
     <string name="update_later">لاحقاً</string>
     <string name="update_error">تعذر التحقق من وجود تحديثات. تحقق من الاتصال وحاول مجدداً.</string>
     <string name="update_permission_needed">اسمح بتثبيت التطبيقات من هذا التطبيق، ثم اضغط تحديث مجدداً.</string>
+    <string name="diag_share">مشاركة سجل التشخيص</string>
+    <string name="diag_share_desc">إذا لم تُسجَّل مكالمة، شارك هذا السجل لمعرفة سبب المشكلة.</string>
+    <string name="diag_empty">لا يوجد سجل بعد.</string>
 </resources>

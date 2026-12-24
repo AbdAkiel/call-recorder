@@ -3,6 +3,7 @@ package com.callrecorder.app.voip
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.recording.RecordingService
 import com.callrecorder.app.security.LockManager
 
@@ -43,11 +44,30 @@ class VoipAccessibilityService : AccessibilityService() {
 
     private var activeApp: String? = null
     private var lastSeenCallScreen = 0L
+    private var lastScanAt = 0L
+    private val lock by lazy { LockManager(this) }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        // Never let event handling crash the app: any failure here used to
+        // kill the whole process (and lose the recording) mid-call.
+        try {
+            handleEvent(event)
+        } catch (e: Exception) {
+            Diagnostics.log(this, "voip", "event FAILED ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun handleEvent(event: AccessibilityEvent) {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         ) return
+        // WhatsApp fires content-changed events constantly; scanning the
+        // whole window tree on each one can stall the main thread.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            val now = System.currentTimeMillis()
+            if (now - lastScanAt < 500) return
+            lastScanAt = now
+        }
 
         val pkg = event.packageName?.toString() ?: return
         val appName = voipApps[pkg] ?: run {
@@ -61,7 +81,6 @@ class VoipAccessibilityService : AccessibilityService() {
             return
         }
 
-        val lock = LockManager(this)
         if (!lock.recordAll) return
 
         val root = rootInActiveWindow
@@ -72,6 +91,7 @@ class VoipAccessibilityService : AccessibilityService() {
             lastSeenCallScreen = now
             if (!RecordingService.isRecording) {
                 activeApp = appName
+                Diagnostics.log(this, "voip", "call screen detected: $appName, starting")
                 RecordingService.start(this, null, appName, "$appName call")
             }
         } else if (activeApp != null && RecordingService.isRecording &&
@@ -95,7 +115,11 @@ class VoipAccessibilityService : AccessibilityService() {
         node.text?.let { out.append(it).append(' ') }
         node.contentDescription?.let { out.append(it).append(' ') }
         for (i in 0 until node.childCount) {
-            node.getChild(i)?.let { collectText(it, out, depth + 1) }
+            try {
+                node.getChild(i)?.let { collectText(it, out, depth + 1) }
+            } catch (_: Exception) {
+                // Recycled node: skip it instead of crashing.
+            }
         }
     }
 

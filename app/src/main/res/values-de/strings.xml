@@ -74,4 +74,7 @@
     <string name="update_later">Später</string>
     <string name="update_error">Update-Prüfung fehlgeschlagen. Verbindung prüfen und erneut versuchen.</string>
     <string name="update_permission_needed">Erlaube die Installation von Apps aus dieser App und tippe dann erneut auf Aktualisieren.</string>
+    <string name="diag_share">Diagnose-Protokoll teilen</string>
+    <string name="diag_share_desc">Wenn ein Anruf nicht aufgenommen wurde, teile dieses Protokoll, um die Ursache zu finden.</string>
+    <string name="diag_empty">Noch kein Protokoll vorhanden.</string>
 </resources>

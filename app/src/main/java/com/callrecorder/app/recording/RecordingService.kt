@@ -10,6 +10,7 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.R
 import com.callrecorder.app.security.CryptoManager
 import java.io.File
@@ -47,24 +48,58 @@ class RecordingService : Service() {
         @Volatile var currentType: String? = null
             private set
 
+        // Direct reference to the running service (same process). Stopping
+        // through it needs no system call at all, so it can never throw the
+        // "Not allowed to start service" crash that killed the app when a
+        // call ended while the app was in the background.
+        @Volatile private var instance: RecordingService? = null
+
         fun start(context: Context, number: String?, type: String, display: String?) {
+            // Already running in this process: hand the new call over directly.
+            val running = instance
+            if (running != null && !isRecording) {
+                running.number = number
+                running.type = type
+                running.display = display ?: (number ?: type)
+                running.startRecording()
+                return
+            }
             val intent = Intent(context, RecordingService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_NUMBER, number)
                 putExtra(EXTRA_TYPE, type)
                 putExtra(EXTRA_DISPLAY, display)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                // Android 12+ can refuse a foreground-service start from the
+                // background. Never let that crash the caller (e.g. the VoIP
+                // accessibility service): log it so it can be diagnosed.
+                Diagnostics.log(context, "start", "FAILED ${e.javaClass.simpleName}: ${e.message}")
             }
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, RecordingService::class.java).apply {
-                action = ACTION_STOP
-            })
+            // Direct stop first: no system call, no background restriction.
+            val running = instance
+            if (running != null) {
+                running.stopRecording()
+                return
+            }
+            try {
+                context.startForegroundService(
+                    Intent(context, RecordingService::class.java).apply {
+                        action = ACTION_STOP
+                    }
+                )
+            } catch (e: Exception) {
+                Diagnostics.log(context, "stop", "FAILED ${e.javaClass.simpleName}: ${e.message}")
+            }
         }
     }
 
@@ -76,6 +111,11 @@ class RecordingService : Service() {
     private var display = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -122,15 +162,18 @@ class RecordingService : Service() {
                 recorder = rec
                 started = true
                 break
-            } catch (_: Exception) {
-                try { recorder?.release() } catch (_: Exception) {}
-                recorder = null
+            } catch (e: Exception) {
+                // Release the recorder that just failed, not the (null) field.
+                try { rec.release() } catch (_: Exception) {}
+                Diagnostics.log(this, "start", "source $source failed: ${e.javaClass.simpleName}")
             }
         }
         if (!started) {
+            Diagnostics.log(this, "start", "FAILED all audio sources for $type call")
             stopSelf()
             return
         }
+        Diagnostics.log(this, "start", "recording $type call (source ok)")
         isRecording = true
         currentNumber = number
         currentType = type
@@ -169,8 +212,10 @@ class RecordingService : Service() {
                     )
                 )
             }
+            Diagnostics.log(this, "stop", "saved $type recording, ${duration}ms")
         } else {
             raw?.delete()
+            Diagnostics.log(this, "stop", "discarded $type recording, ${duration}ms")
         }
         rawFile = null
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -197,6 +242,7 @@ class RecordingService : Service() {
 
     override fun onDestroy() {
         if (isRecording) stopRecording()
+        if (instance === this) instance = null
         super.onDestroy()
     }
 }

@@ -53,6 +53,7 @@ import com.callrecorder.app.recording.RecordingRepository
 import com.callrecorder.app.recording.RecordingService
 import com.callrecorder.app.security.CryptoManager
 import com.callrecorder.app.security.LockManager
+import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.update.UpdateChecker
 import com.callrecorder.app.update.UpdateInfo
 import java.io.File
@@ -298,6 +299,26 @@ class MainActivity : FragmentActivity() {
             } catch (_: Exception) {
                 Toast.makeText(this, getString(R.string.toast_play_fail), Toast.LENGTH_SHORT).show()
             }
+        }
+
+        fun shareDiagnostics() {
+            val f = Diagnostics.file(this)
+            if (!f.exists() || f.length() == 0L) {
+                Toast.makeText(this, getString(R.string.diag_empty), Toast.LENGTH_SHORT).show()
+                return
+            }
+            val uri = FileProvider.getUriForFile(
+                this, "com.callrecorder.app.fileprovider", f
+            )
+            startActivity(
+                Intent.createChooser(
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }, getString(R.string.diag_share)
+                )
+            )
         }
 
         fun share(rec: Recording) {
@@ -787,6 +808,22 @@ class MainActivity : FragmentActivity() {
                         onClick = onCheckUpdates,
                         shape = RoundedCornerShape(16.dp)
                     ) { Text(stringResource(R.string.update_check)) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(R.string.diag_share),
+                            color = TextPrimary, fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            stringResource(R.string.diag_share_desc),
+                            color = TextSecondary, style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { shareDiagnostics() },
+                        shape = RoundedCornerShape(16.dp)
+                    ) { Text(stringResource(R.string.diag_share)) }
                 }
                 Text(
                     stringResource(R.string.settings_language),
