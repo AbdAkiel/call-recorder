@@ -111,6 +111,20 @@ class RecordingService : Service() {
     private var number: String? = null
     private var type = "SIM"
     private var display = ""
+    // Audio source that won the start loop (0 = none yet). Kept so the
+    // diagnostics log can name the exact source for every recording.
+    private var audioSource = 0
+    // True when the winning source is a mic fallback (VOICE_CALL blocked):
+    // only the microphone is captured, so the other side is heard only
+    // over speakerphone.
+    private var micFallback = false
+
+    private fun sourceName(source: Int): String = when (source) {
+        MediaRecorder.AudioSource.VOICE_CALL -> "VOICE_CALL"
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
+        MediaRecorder.AudioSource.MIC -> "MIC"
+        else -> "UNKNOWN"
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -182,6 +196,7 @@ class RecordingService : Service() {
                 rec.prepare()
                 rec.start()
                 recorder = rec
+                audioSource = source
                 started = true
                 break
             } catch (e: Exception) {
@@ -195,7 +210,13 @@ class RecordingService : Service() {
             stopSelf()
             return
         }
-        Diagnostics.log(this, "start", "recording $type call (source ok)")
+        Diagnostics.log(this, "start", "recording $type call, source ${sourceName(audioSource)} ($audioSource)")
+        // Mic fallback (VOICE_CALL blocked): remind the owner during the
+        // call that speakerphone is what lets the other side be heard.
+        if (audioSource != MediaRecorder.AudioSource.VOICE_CALL) {
+            micFallback = true
+            updateNotification()
+        }
         isRecording = true
         currentNumber = number
         currentType = type
@@ -245,20 +266,22 @@ class RecordingService : Service() {
                     )
                 )
                 val count = try { RecordingRepository(this).loadAll().size } catch (_: Exception) { -1 }
-                Diagnostics.log(this, "stop", "saved $type recording, ${duration}ms, raw=${rawSize}B, repo=$count")
+                Diagnostics.log(this, "stop", "saved $type recording, ${duration}ms, raw=${rawSize}B, repo=$count, source ${sourceName(audioSource)} ($audioSource)")
                 Toast.makeText(this, getString(R.string.toast_rec_saved), Toast.LENGTH_SHORT).show()
             } else {
                 // The old log printed "saved" even when encryption failed,
                 // which hid the real failure. Never claim a save that did
                 // not happen.
-                Diagnostics.log(this, "stop", "ENCRYPT FAILED $type recording, ${duration}ms, raw=${rawSize}B")
+                Diagnostics.log(this, "stop", "ENCRYPT FAILED $type recording, ${duration}ms, raw=${rawSize}B, source ${sourceName(audioSource)} ($audioSource)")
                 Toast.makeText(this, getString(R.string.toast_rec_failed), Toast.LENGTH_LONG).show()
             }
         } else {
             raw?.delete()
-            Diagnostics.log(this, "stop", "discarded $type recording, ${duration}ms")
+            Diagnostics.log(this, "stop", "discarded $type recording, ${duration}ms, source ${sourceName(audioSource)} ($audioSource)")
         }
         rawFile = null
+        audioSource = 0
+        micFallback = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -275,11 +298,20 @@ class RecordingService : Service() {
     private fun buildNotification(): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Call Recorder")
-            .setContentText("Recording in progress")
+            .setContentText(
+                if (micFallback) "Recording in progress — speakerphone on captures the other side"
+                else "Recording in progress"
+            )
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
             .setSilent(true)
             .build()
+
+    private fun updateNotification() {
+        try {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification())
+        } catch (_: Exception) {}
+    }
 
     override fun onDestroy() {
         if (isRecording) stopRecording()
