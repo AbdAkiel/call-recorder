@@ -413,9 +413,14 @@ class MainActivity : FragmentActivity() {
                 )
             }
         ) { padding ->
-            Column(
-                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
+            // One scrollable list for the whole screen. The old fixed Column
+            // pushed the Settings panel (language options) and the bottom
+            // rows below the fold with no way to reach them.
+            LazyColumn(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(bottom = 24.dp)
             ) {
+                item {
                 // Status hero card
                 Box(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
@@ -466,7 +471,9 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 }
+                }
 
+                item {
                 Spacer(Modifier.height(16.dp))
 
                 // Setup checklist
@@ -509,15 +516,19 @@ class MainActivity : FragmentActivity() {
                         )
                     }
                 }
+                }
 
                 if (showSettings) {
+                    item {
                     Spacer(Modifier.height(16.dp))
                     SettingsPanel(
                         onClose = { showSettings = false; refresh() },
                         onCheckUpdates = { checkForUpdates(true) }
                     )
+                    }
                 }
 
+                item {
                 Spacer(Modifier.height(20.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -533,8 +544,10 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                }
 
                 if (recordings.isEmpty()) {
+                    item {
                     Column(
                         Modifier.fillMaxWidth().padding(vertical = 48.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -560,12 +573,10 @@ class MainActivity : FragmentActivity() {
                             modifier = Modifier.padding(horizontal = 32.dp)
                         )
                     }
+                    }
                 } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 24.dp)
-                    ) {
-                        items(recordings, key = { it.id }) { rec ->
+                    items(recordings, key = { it.id }) { rec ->
+                        Box(Modifier.padding(bottom = 10.dp)) {
                             RecordingCard(
                                 rec = rec,
                                 isPlaying = playingId == rec.id,
