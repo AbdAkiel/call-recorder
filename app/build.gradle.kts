@@ -24,8 +24,8 @@ android {
         applicationId = "com.callrecorder.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 17
-        versionName = "1.3.1"
+        versionCode = 18
+        versionName = "1.3.2"
     }
 
     // One fixed signing key for every build (CI decodes release.keystore from
@@ -117,6 +117,20 @@ dependencies {
     // self-signed certificate for the app's ADB identity.
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
-    implementation("org.bouncycastle:bcprov-jdk15to18:1.78.1")
-    implementation("org.bouncycastle:bcpkix-jdk15to18:1.78.1")
+    // BouncyCastle (1.3.2): all three artifacts MUST be on the same
+    // version. 1.3.0/1.3.1 declared bcprov/bcpkix 1.78.1, but
+    // libadb-android pulls bcprov 1.81 transitively, so Gradle
+    // resolved bcprov to 1.81 while bcpkix stayed 1.78.1 — and in
+    // 1.81 the asn1 OID classes that bcpkix 1.78.1's OperatorHelper
+    // needs (asn1.kisa/ntt/oiw.KISA/NTT/OIWObjectIdentifiers and
+    // asn1.misc.MiscObjectIdentifiers) moved out of bcprov into the
+    // new bcutil artifact, which nothing declared. The APK shipped
+    // without them, so OperatorHelper's static init failed at pairing
+    // time with NoClassDefFoundError on every attempt (verified by
+    // inspecting the 1.3.1 dex against the 1.78.1/1.81 jars). Align
+    // everything on 1.81 and declare bcutil explicitly — bcpkix
+    // 1.81's POM also depends on bcutil [1.81,1.82).
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.81")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
+    implementation("org.bouncycastle:bcutil-jdk15to18:1.81")
 }
