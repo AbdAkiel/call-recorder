@@ -158,6 +158,8 @@ object DaemonRunner {
         }
     }
 
+    /** Entry point, called from Java [DaemonMain] — hence static. */
+    @JvmStatic
     fun run() {
         if (anotherDaemonAlive()) {
             logLine("daemon already running, exiting")
