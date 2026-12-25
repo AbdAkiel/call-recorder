@@ -65,4 +65,16 @@ object AdbConnectionManager : AbsAdbConnectionManager() {
         context.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_PAIRED, paired).apply()
     }
+
+    /** Wi-Fi host the pairing succeeded on — fallback endpoint for reconnects. */
+    private const val KEY_PAIRED_HOST = "paired_host"
+
+    fun pairedHost(context: Context): String? =
+        context.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE)
+            .getString(KEY_PAIRED_HOST, null)
+
+    fun setPairedHost(context: Context, host: String) {
+        context.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE)
+            .edit().putString(KEY_PAIRED_HOST, host).apply()
+    }
 }

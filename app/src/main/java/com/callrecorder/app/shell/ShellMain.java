@@ -1,5 +1,6 @@
 package com.callrecorder.app.shell;
 
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import com.callrecorder.app.shizuku.ShellAudioEngine;
 
@@ -38,6 +39,16 @@ import java.net.Socket;
 public class ShellMain {
 
     public static void main(String[] args) {
+        // app_process starts with no Looper on the main thread, but
+        // ActivityThread's constructor creates a Handler, which needs
+        // one — without this, ShellWorkarounds cannot build an
+        // ActivityThread at all and the engine fails with ERR -1 (no
+        // system context). scrcpy's server does the same prepare here.
+        try {
+            Looper.prepareMainLooper();
+        } catch (Exception ignored) {
+            // A Looper is already prepared on this thread.
+        }
         if (args.length < 2) {
             System.err.println("usage: ShellMain <audioPort> <mode>");
             System.exit(2);
@@ -76,7 +87,11 @@ public class ShellMain {
             ParcelFileDescriptor pfd = ParcelFileDescriptor.fromSocket(socket);
             int rc = engine.start(pfd, mode);
             if (rc != 0) {
-                System.out.println("ERR " + rc);
+                // Include the bootstrap detail (e.g. why no system
+                // Context) so the app's diagnostics log names the
+                // cause instead of a bare "ERR -1".
+                String detail = engine.getContextError();
+                System.out.println("ERR " + rc + (detail != null ? " " + detail : ""));
                 System.out.flush();
                 System.exit(1);
             }

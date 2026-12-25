@@ -78,6 +78,11 @@ class ShellAudioEngine {
     var lastError = 0
         private set
 
+    /** Why the shell Context bootstrap failed, if it did (for "ERR -1 ..."). */
+    @Volatile
+    var contextError: String? = null
+        private set
+
     @Volatile
     var blocksTotal = 0L
         private set
@@ -151,6 +156,10 @@ class ShellAudioEngine {
                 throw IllegalStateException("no system context")
             }
         } catch (e: Throwable) {
+            // Keep the reason: without it the shell only prints a bare
+            // "ERR -1" and the diagnostics log cannot say why.
+            contextError = ShellWorkarounds.lastDetail
+                ?: "${e.javaClass.simpleName}: ${e.message}"
             lastError = ERR_NO_CONTEXT
             state = ERR_NO_CONTEXT
             return ERR_NO_CONTEXT

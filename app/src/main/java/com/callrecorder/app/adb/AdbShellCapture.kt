@@ -167,6 +167,7 @@ object AdbShellCapture {
                     continue
                 }
                 AdbConnectionManager.setPaired(context, true)
+                AdbConnectionManager.setPairedHost(context, host)
                 return if (ensureConnected(context)) {
                     Diagnostics.log(context, "adb-pair", "paired via $host:${endpoint.port}")
                     PairOutcome(true, "paired")
@@ -186,6 +187,11 @@ object AdbShellCapture {
      * is (now) up. A failed connect clears the connected flag; a
      * pairing-required failure also clears the paired flag, so the
      * setup row asks for pairing again.
+     *
+     * The connect step is logged (tag "adb-connect"): libadb's
+     * connectTls discovers the `_adb-tls-connect` service itself, so
+     * a bare "connect failed" used to say nothing about where it
+     * stopped. Every attempt now leaves one line behind.
      */
     @Synchronized
     fun ensureConnected(context: Context, timeoutMs: Int = CONNECT_TIMEOUT_MS): Boolean {
@@ -196,21 +202,80 @@ object AdbShellCapture {
         connected = false
         if (!AdbConnectionManager.isPaired(context)) {
             lastDetail = "not paired"
+            Diagnostics.log(context, "adb-connect", "not paired (pair first)")
             return false
         }
         return try {
             val ok = AdbConnectionManager.connectTls(context, timeoutMs.toLong())
             connected = ok
-            if (!ok) lastDetail = "connect failed"
-            ok
+            if (ok) {
+                val host = try {
+                    AdbConnectionManager.hostAddress
+                } catch (_: Exception) {
+                    null
+                }
+                Diagnostics.log(
+                    context, "adb-connect",
+                    "connectTls ok" + (host?.let { " host=$it" } ?: "")
+                )
+                true
+            } else {
+                lastDetail = "connect failed"
+                Diagnostics.log(
+                    context, "adb-connect",
+                    "connectTls returned false — trying 5555 fallback"
+                )
+                connectFallback5555(context)
+            }
         } catch (e: AdbPairingRequiredException) {
             AdbConnectionManager.setPaired(context, false)
             connected = false
             lastDetail = "pairing required"
+            Diagnostics.log(
+                context, "adb-connect",
+                "pairing required — paired flag cleared, pair again"
+            )
             false
         } catch (t: Throwable) {
             connected = false
             lastDetail = "${t.javaClass.simpleName}: ${t.message}"
+            Diagnostics.log(
+                context, "adb-connect",
+                "connectTls threw $lastDetail — trying 5555 fallback"
+            )
+            connectFallback5555(context)
+        }
+    }
+
+    /**
+     * Last resort when the mDNS-discovered TLS connect service is
+     * unreachable: try the legacy TCP port 5555 on the host the
+     * pairing succeeded on. Only ever runs after connectTls failed,
+     * and only logs its outcome — it cannot make a working connect
+     * worse.
+     */
+    private fun connectFallback5555(context: Context): Boolean {
+        val host = AdbConnectionManager.pairedHost(context)
+        if (host == null) {
+            Diagnostics.log(context, "adb-connect", "5555 fallback skipped (no paired host)")
+            return false
+        }
+        return try {
+            val ok = AdbConnectionManager.connect(host, 5555)
+            connected = ok
+            if (ok) {
+                Diagnostics.log(context, "adb-connect", "5555 fallback ok via $host:5555")
+            } else {
+                lastDetail = "connect failed (5555 fallback refused)"
+                Diagnostics.log(
+                    context, "adb-connect",
+                    "5555 fallback via $host:5555 refused"
+                )
+            }
+            ok
+        } catch (t: Throwable) {
+            lastDetail = "${t.javaClass.simpleName}: ${t.message} (5555 fallback)"
+            Diagnostics.log(context, "adb-connect", "5555 fallback threw $lastDetail")
             false
         }
     }
