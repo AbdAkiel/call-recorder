@@ -31,10 +31,17 @@ import java.util.Date
  * again. Losing it (app data cleared) means pairing once more.
  *
  * The certificate is minted with BouncyCastle — the same recipe App
- * Manager / pcsc-rs use for their in-app ADB clients. No BouncyCastle
- * provider registration is strictly required (the framework ships one),
- * but we register the bundled one when possible so the builder and the
- * signer use the same implementation.
+ * Manager / pcsc-rs use for their in-app ADB clients.
+ *
+ * Provider registration IS required, and it must replace — not just
+ * supplement — the platform provider: Android ships its own stripped
+ * "BC" provider, and on this device it does not provide SHA256withRSA
+ * signing, so every lookup by the name "BC" (KeyPairGenerator,
+ * JcaContentSignerBuilder, JcaX509CertificateConverter) fails with
+ * "no such algorithm: SHA256WITHRSA for provider BC" unless the
+ * bundled provider is installed first. [AdbIdentity.ensureProvider]
+ * removes the platform "BC" and inserts the bundled one at position
+ * 1, once per process, before any BouncyCastle use.
  */
 object AdbIdentity {
 
@@ -45,9 +52,39 @@ object AdbIdentity {
     @Volatile
     private var cached: Pair<PrivateKey, Certificate>? = null
 
+    @Volatile
+    private var providerReady = false
+
+    /**
+     * Install the bundled BouncyCastle provider as "BC", replacing
+     * Android's stripped platform provider of the same name. Must run
+     * before any BouncyCastle use (key generation, certificate
+     * creation, libadb TLS). Idempotent: runs once per process.
+     */
+    @Synchronized
+    fun ensureProvider() {
+        if (providerReady) return
+        try {
+            // The platform "BC" provider is a cut-down BouncyCastle
+            // that does not provide SHA256withRSA signing on this
+            // device. Merely adding the bundled provider is not
+            // enough: lookups by the name "BC" would still resolve to
+            // the platform one, so remove it first.
+            Security.removeProvider("BC")
+            Security.insertProviderAt(BouncyCastleProvider(), 1)
+            providerReady = true
+        } catch (t: Throwable) {
+            // Registration failed; BC lookups fall back to whatever
+            // provider the framework offers (pairing will fail the
+            // same way as before, not worse).
+            android.util.Log.w("AdbIdentity", "BC provider register failed", t)
+        }
+    }
+
     /** Load the stored identity, or generate + store a new one. */
     @Synchronized
     fun get(context: Context): Pair<PrivateKey, Certificate> {
+        ensureProvider()
         cached?.let { return it }
         val prefs = encryptedPrefs(context)
         val loaded = try {
@@ -111,19 +148,6 @@ object AdbIdentity {
             .putString(KEY_CERT, Base64.encodeToString(cert.encoded, Base64.NO_WRAP))
             .apply()
         return kp.private to cert
-    }
-
-    private fun ensureProvider() {
-        try {
-            // Android ships its own BouncyCastle provider ("BC"); only
-            // register the bundled one when none is present, so the
-            // "BC" name always resolves to exactly one provider.
-            if (Security.getProvider("BC") == null) {
-                Security.addProvider(BouncyCastleProvider())
-            }
-        } catch (_: Exception) {
-            // Fall back to whatever provider the framework offers.
-        }
     }
 
     private fun encryptedPrefs(context: Context) =

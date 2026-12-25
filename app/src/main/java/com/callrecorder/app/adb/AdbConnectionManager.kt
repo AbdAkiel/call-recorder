@@ -39,6 +39,10 @@ object AdbConnectionManager : AbsAdbConnectionManager() {
     /** Must be called once with any Context before connecting. */
     fun init(context: Context) {
         if (appContext == null) appContext = context.applicationContext
+        // Install the bundled BouncyCastle provider before libadb
+        // does any TLS/cert work: the platform "BC" provider does not
+        // provide SHA256withRSA signing on this device.
+        AdbIdentity.ensureProvider()
     }
 
     override fun getPrivateKey(): PrivateKey =
