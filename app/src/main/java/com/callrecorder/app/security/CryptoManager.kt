@@ -14,6 +14,16 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+// File-level constants (1.4.4 fix): the build reported
+// `Unresolved reference 'Companion'` for this file, so the
+// companion object is gone — the constants live at file scope
+// now. Same values, same visibility (private to this file).
+private const val KEYSTORE = "AndroidKeyStore"
+private const val ALIAS = "call_recorder_key"
+private const val TRANSFORMATION = "AES/GCM/NoPadding"
+private const val IV_SIZE = 12
+private const val TAG_BITS = 128
+
 /**
  * AES-256-GCM, key lives in the Android Keystore (never in code, never in a file).
  * File format: [12-byte IV][ciphertext + 16-byte GCM tag].
@@ -21,14 +31,6 @@ import javax.crypto.spec.GCMParameterSpec
  * file, it is encrypted immediately on stop, then the temp file is deleted.
  */
 class CryptoManager(private val context: Context) {
-
-    companion object {
-        private const val KEYSTORE = "AndroidKeyStore"
-        private const val ALIAS = "call_recorder_key"
-        private const val TRANSFORMATION = "AES/GCM/NoPadding"
-        private const val IV_SIZE = 12
-        private const val TAG_BITS = 128
-    }
 
     /**
      * Return the stored key, creating it on first use. If the stored entry
