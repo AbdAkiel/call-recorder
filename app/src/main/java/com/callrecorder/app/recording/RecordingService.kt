@@ -243,6 +243,22 @@ class RecordingService : Service() {
         rawFile = File(CryptoManager(this).tempDir(), UUID.randomUUID().toString() + ".m4a")
         startPending = true
         stopRequested = false
+        // Tell the daemon the app is about to capture (1.4.3): the
+        // beacon used to start only in finishStart(), after the live
+        // shell was fully up — the daemon polls every 2 s and saw
+        // OFFHOOK with no lock and no beacon during the seconds the
+        // shell takes to launch, started its own engine and grabbed
+        // the uplink/downlink sources, so the live capture read
+        // silence for the whole call (1.4.2 log: 473/473 silent
+        // blocks on both channels, leftOk/rightOk true). Starting
+        // the beacon here closes that window: the daemon sees it
+        // before its next poll. The lambda covers the whole attempt
+        // (startPending until finishStart, then isRecording).
+        try {
+            DaemonFlags.startAppRecordingBeacon(this) { isRecording || startPending }
+        } catch (t: Throwable) {
+            Diagnostics.log(this, "start", "beacon FAILED ${t.javaClass.simpleName}: ${t.message}")
+        }
         // The Shizuku bind can take a few seconds and the shell capture
         // start up to ~3 s. Never block the caller (CallReceiver / the
         // VoIP service, both on the main thread) on it — an ANR there
@@ -273,6 +289,18 @@ class RecordingService : Service() {
             startPending = false
             stopSelf()
             return
+        }
+        // Diagnostic (1.4.3): whether the daemon was holding audio
+        // when this live capture started — the 1.4.2 silent calls
+        // were the daemon's engine grabbing the sources first.
+        // (isDaemonRecording needs the daemon's .rec flag + a fresh
+        // heartbeat; both are local file reads, no ADB needed.)
+        try {
+            Diagnostics.log(
+                this, "start",
+                "daemon state at live start: rec=${DaemonManager.isDaemonRecording()} alive=${DaemonManager.isRunning()}"
+            )
+        } catch (_: Throwable) {
         }
         // 1) Built-in ADB (two-sided, no external app): try only when
         // the user paired it; anything that throws falls through to

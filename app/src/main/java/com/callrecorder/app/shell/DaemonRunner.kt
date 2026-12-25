@@ -98,6 +98,19 @@ object DaemonRunner {
     private const val HEARTBEAT_MS = 30_000L
     private const val HEARTBEAT_STALE_MS = 90_000L
     private const val START_RETRY_MS = 10_000L
+    // Grace before starting a recording (1.4.3): do not start the
+    // engine the moment a call appears. The app sets its
+    // app-recording beacon at the start of a live capture attempt,
+    // but the daemon's poll can land in the milliseconds before
+    // that write — and starting first grabs the uplink/downlink
+    // sources, so the live capture then reads silence for the whole
+    // call (1.4.2: 473/473 silent blocks). Waiting until the call
+    // has been continuously active for GRACE_MS lets any live
+    // capture announce itself (beacon + live lock) first. A
+    // daemon-only call (Wi-Fi off) therefore starts ~3 s late and
+    // loses its first seconds — that beats a totally silent live
+    // recording.
+    private const val GRACE_MS = 3000L
     private const val MAX_LOG_BYTES = 64 * 1024L
 
     private val tsFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -232,6 +245,7 @@ object DaemonRunner {
         var dumpsysUnavailableLogged = false
         var lastHeartbeatMs = 0L
         var lastDumpsysMs = 0L
+        var firstSeenCallAtMs = 0L
         var engine: ShellAudioEngine? = null
         var recMode = 0
         var recFile: File? = null
@@ -491,15 +505,28 @@ object DaemonRunner {
                         finalizeRecording(discard = false)
                     }
                 } else if (now >= nextRetryAtMs) {
-                    if (simActive) {
-                        if (!startRecording(ShizukuCapture.MODE_SIM, now, "sim-offhook")) {
-                            nextRetryAtMs = now + START_RETRY_MS
+                    if (simActive || voipActive) {
+                        // Grace (1.4.3): only start once the call
+                        // has been continuously active for GRACE_MS
+                        // and the lock/beacon are still absent — see
+                        // the GRACE_MS comment above. Reset when the
+                        // call ends so the next call waits its own
+                        // grace.
+                        if (firstSeenCallAtMs == 0L) firstSeenCallAtMs = now
+                        if (now - firstSeenCallAtMs >= GRACE_MS) {
+                            if (simActive) {
+                                if (!startRecording(ShizukuCapture.MODE_SIM, now, "sim-offhook")) {
+                                    nextRetryAtMs = now + START_RETRY_MS
+                                }
+                            } else if (voipActive) {
+                                val voipApp = voipFlag?.app ?: "?"
+                                if (!startRecording(ShizukuCapture.MODE_VOIP, now, "voip-flag app=$voipApp")) {
+                                    nextRetryAtMs = now + START_RETRY_MS
+                                }
+                            }
                         }
-                    } else if (voipActive) {
-                        val voipApp = voipFlag?.app ?: "?"
-                        if (!startRecording(ShizukuCapture.MODE_VOIP, now, "voip-flag app=$voipApp")) {
-                            nextRetryAtMs = now + START_RETRY_MS
-                        }
+                    } else {
+                        firstSeenCallAtMs = 0L
                     }
                 }
                 Thread.sleep(POLL_MS)
