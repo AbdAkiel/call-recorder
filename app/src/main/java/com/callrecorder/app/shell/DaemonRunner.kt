@@ -74,7 +74,16 @@ import org.json.JSONObject
  * cannot be honoured here — the daemon never learns the number
  * — so daemon recordings are all-calls while the toggle is on.
  * The daemon stops itself when /data/local/tmp/callrec-daemon.stop
- * appears (written by the app via a shell command).
+ * has CONTENT (written by the app via a shell command, or directly
+ * — the daemon pre-creates the file world-writable at startup, so
+ * the app can write it even without ADB; an empty pre-created file
+ * is not a stop request). See [DaemonManager.stopDaemon].
+ *
+ * 1.4.4 — the app could not see the daemon at all (heartbeat/.rec
+ * reads can fail under SELinux), so the Settings row offered no
+ * Stop and the app's "daemon is recording" check could be blind.
+ * The daemon now answers through the shell instead: see
+ * [DaemonManager.probeDaemon].
  *
  * If the system kills the daemon (reboot, memory pressure) the
  * heartbeat goes stale and the app restarts it the next time ADB
@@ -206,6 +215,12 @@ object DaemonRunner {
         // app-recording flag is how the app tells it not to start.
         DaemonFlags.ensureTmpFlagFile(DaemonFlags.VOIP_FLAG_NAME)
         DaemonFlags.ensureTmpFlagFile(DaemonFlags.APP_REC_FLAG_NAME)
+        // Pre-create the stop file world-writable (1.4.4, no truncation):
+        // the app writes the stop request directly into it even
+        // without ADB. The stop signal is file CONTENT (see
+        // stopRequested below), so the empty pre-created file is not
+        // a stop request.
+        DaemonFlags.ensureTmpFile(DaemonFlags.STOP_FLAG_NAME)
         logLine("daemon started pid=$myPid")
 
         // Same bootstrap as the live shell: without a system Context
@@ -289,7 +304,16 @@ object DaemonRunner {
 
         fun liveLockPresent(): Boolean = File(LIVE_LOCK_FILE).exists()
 
-        fun stopRequested(): Boolean = File(STOP_FILE).exists()
+        /** Stop requested when the stop file has CONTENT (1.4.4):
+         *  the daemon pre-creates the file empty at startup so the
+         *  app can write it directly without ADB — an empty file is
+         *  not a stop request. */
+        fun stopRequested(): Boolean = try {
+            val f = File(STOP_FILE)
+            f.exists() && f.length() > 0
+        } catch (_: Exception) {
+            false
+        }
 
         /** Finalize the current recording (if any) and write its .meta. */
         fun finalizeRecording(discard: Boolean) {

@@ -77,6 +77,9 @@
     <string name="daemon_needs_wifi">Um den Hintergrund-Rekorder zu starten, einmal mit WLAN verbinden — danach läuft er auch bei ausgeschaltetem WLAN weiter.</string>
     <string name="daemon_started">Hintergrund-Rekorder gestartet — er läuft auch bei ausgeschaltetem WLAN weiter.</string>
     <string name="daemon_start_failed">Hintergrund-Rekorder konnte nicht gestartet werden — versuche es erneut, während WLAN an ist.</string>
+    <string name="daemon_stopped">Hintergrund-Rekorder gestoppt.</string>
+    <string name="daemon_stop_failed">Hintergrund-Rekorder konnte nicht gestoppt werden — siehe Diagnoseprotokoll.</string>
+    <string name="daemon_stop_requested">Stopp angefordert — der Hintergrund-Rekorder stoppt in Kürze.</string>
     <string name="settings_record_all">Alle Anrufe automatisch aufnehmen</string>
     <string name="settings_excluded_label">Diese Nummern nicht aufnehmen (durch Komma getrennt)</string>
     <string name="settings_pin_label">PIN festlegen / ändern (mind. 4 Ziffern)</string>

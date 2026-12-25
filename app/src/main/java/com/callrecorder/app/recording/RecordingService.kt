@@ -280,7 +280,7 @@ class RecordingService : Service() {
         // app-side half of the no-double-recording rule; the daemon
         // also yields to a live capture via the live lock, so a call
         // is never recorded twice from either side.
-        if (DaemonManager.isDaemonRecording()) {
+        if (DaemonManager.isDaemonRecording(this)) {
             Diagnostics.log(this, "start", "daemon is recording this call, standing down")
             try {
                 raw.delete()
@@ -290,15 +290,25 @@ class RecordingService : Service() {
             stopSelf()
             return
         }
-        // Diagnostic (1.4.3): whether the daemon was holding audio
-        // when this live capture started — the 1.4.2 silent calls
-        // were the daemon's engine grabbing the sources first.
-        // (isDaemonRecording needs the daemon's .rec flag + a fresh
-        // heartbeat; both are local file reads, no ADB needed.)
+        // Diagnostic (1.4.3, extended 1.4.4): whether the daemon was
+        // holding audio when this live capture started — the 1.4.2
+        // silent calls were the daemon's engine grabbing the sources
+        // first. The file-based rec/alive can be blind (the app may
+        // not be able to read the daemon's heartbeat/.rec files), so
+        // the probe asks the shell for the truth whenever ADB is
+        // connected; "n/a" means there was no ADB connection to ask.
         try {
+            val probe = DaemonManager.probeDaemon(this)
+            val rec = probe?.let { it.processAlive && it.recording }
+                ?: DaemonManager.isDaemonRecording()
+            val alive = probe?.let { it.processAlive } ?: DaemonManager.isRunning()
+            val probeText = probe?.let {
+                "alive=${it.processAlive} pid=${it.pid} rec=${it.recording} " +
+                    "hbAgeMs=${if (it.heartbeatMs > 0) System.currentTimeMillis() - it.heartbeatMs else -1}"
+            } ?: "n/a"
             Diagnostics.log(
                 this, "start",
-                "daemon state at live start: rec=${DaemonManager.isDaemonRecording()} alive=${DaemonManager.isRunning()}"
+                "daemon state at live start: rec=$rec alive=$alive probe=$probeText"
             )
         } catch (_: Throwable) {
         }
@@ -359,7 +369,7 @@ class RecordingService : Service() {
         // the (two-sided) recording by now. Starting the mic as well
         // would record the same call twice. If the daemon did not
         // start, the mic is still the only option and we take it.
-        if (DaemonManager.isDaemonRecording()) {
+        if (DaemonManager.isDaemonRecording(this)) {
             Diagnostics.log(this, "start", "daemon is recording this call, standing down")
             try {
                 raw.delete()
@@ -522,7 +532,12 @@ class RecordingService : Service() {
             // Finalize the file in the shell process first: only then is
             // the .m4a complete and ready to encrypt.
             val bytes = AdbShellCapture.stop()
-            val shellStatus = AdbShellCapture.shellStatus()
+            // 1.4.4: prefer the shell's DONE line (with the silence
+            // counts) over the generic status — the old line usually
+            // showed only "READY" because the drain thread had not
+            // read the DONE line yet when stop() returned.
+            val shellStatus = AdbShellCapture.shellDoneLine()
+                ?: AdbShellCapture.shellStatus()
             val stopReport = AdbShellCapture.stopReport()
             Diagnostics.log(
                 this, "stop",

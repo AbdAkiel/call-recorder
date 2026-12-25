@@ -94,6 +94,18 @@ object AdbShellCapture {
     @Volatile
     private var lastShellLine: String? = null
 
+    /**
+     * The shell's DONE line (1.4.4): it carries the silence counts
+     * (blocks/silentOwn/silentOther) computed by the shell from raw
+     * PCM. It is printed just before the shell closes the audio
+     * socket, so the drain thread often has not read it yet when
+     * stop() returns — the stop log then showed only "READY" and
+     * the next log could not say whether the capture was silent.
+     * stop() waits briefly for it (see below).
+     */
+    @Volatile
+    private var lastDoneLine: String? = null
+
     // Active capture session (one call at a time).
     @Volatile
     private var stream: AdbStream? = null
@@ -148,6 +160,12 @@ object AdbShellCapture {
 
     /** Short shell status line for the diagnostics log (may be null). */
     fun shellStatus(): String? = lastShellLine
+
+    /** The shell's DONE line with the silence counts (1.4.4), or null
+     *  when the drain thread has not read it yet. Prefer this over
+     *  [shellStatus] in the stop log: shellStatus is usually still
+     *  "READY" at that point. */
+    fun shellDoneLine(): String? = lastDoneLine
 
     /** Human-readable detail of the last failure (may be null). */
     fun lastDetail(): String? = lastDetail
@@ -514,6 +532,7 @@ object AdbShellCapture {
         bytesWritten.set(0)
         readerDone = CountDownLatch(1)
         lastShellLine = null
+        lastDoneLine = null
         captureStartMs = 0L
         shellExitedAtMs = 0L
         audioEofAtMs = 0L
@@ -620,11 +639,28 @@ object AdbShellCapture {
             }
         }
         val bytes = bytesWritten.get()
+        // The DONE line (with the shell's silence counts) is printed
+        // just before the shell closes the audio socket, so the
+        // drain thread often has not read it yet when stop() returns
+        // — the stop log then showed only "READY" and the next log
+        // could not say whether the capture was silent (1.4.4).
+        // Wait briefly for it; the stop already waited up to 40 s,
+        // so 2 s more is nothing.
+        var waitedMs = 0
+        while (lastDoneLine == null && waitedMs < 2000) {
+            try {
+                Thread.sleep(100)
+            } catch (_: Throwable) {
+                break
+            }
+            waitedMs += 100
+        }
         lastStopReport = "stopSent=$stopSent phase=$phase done=$done " +
             "shellAliveAtStop=$shellAliveAtStop " +
             "shellEofAt=${formatSinceStart(shellExitedBeforeStop)} " +
             "audioEofAt=${formatSinceStart(audioEofAtMs)} " +
             "audioEofBytes=$audioEofBytes bytes=$bytes " +
+            (lastDoneLine?.let { "doneLine=$it " } ?: "") +
             "elapsedMs=${System.currentTimeMillis() - stopStartedAt}"
         cleanupSession()
         currentMode = 0
@@ -675,6 +711,7 @@ object AdbShellCapture {
                 val text = line!!.trim()
                 if (text.isEmpty()) continue
                 lastShellLine = text
+                if (text.startsWith("DONE")) lastDoneLine = text
                 when {
                     text == "READY" -> {
                         readyOk.set(true)

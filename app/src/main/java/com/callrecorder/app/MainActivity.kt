@@ -135,11 +135,15 @@ class MainActivity : FragmentActivity() {
         refreshDaemonStatus()
     }
 
-    /** Refresh the daemon status row (cheap file read, worker thread). */
+    /** Refresh the daemon status row (worker thread). Prefers the
+     *  shell probe when ADB is connected (1.4.4) — the old file-only
+     *  read can be blind under SELinux, so the row showed
+     *  "not running" minutes after a successful start and offered
+     *  no Stop. Falls back to the file read when ADB is down. */
     private fun refreshDaemonStatus() {
         Thread {
             val status = try {
-                DaemonManager.status()
+                DaemonManager.refreshStatus(this)
             } catch (_: Throwable) {
                 DaemonManager.DaemonStatus(DaemonManager.DaemonState.UNKNOWN, 0L)
             }
@@ -197,7 +201,7 @@ class MainActivity : FragmentActivity() {
                 } catch (_: Throwable) {
                 }
                 try {
-                    val daemonStatus = DaemonManager.status()
+                    val daemonStatus = DaemonManager.refreshStatus(this)
                     runOnUiThread { daemonStatusState.value = daemonStatus }
                 } catch (_: Throwable) {
                 }
@@ -941,41 +945,72 @@ class MainActivity : FragmentActivity() {
                                 } else "",
                                 done = daemonStatus.state == DaemonManager.DaemonState.RUNNING,
                                 actionLabel = stringResource(
-                                    if (daemonStatus.state == DaemonManager.DaemonState.RUNNING) R.string.daemon_stop
+                                    // 1.4.4: Stop is offered whenever
+                                    // the daemon MAY be running — not
+                                    // only when the state reads RUNNING.
+                                    // The old row showed Start (and no
+                                    // way to stop) whenever the
+                                    // heartbeat read was blind, even
+                                    // while a daemon was alive and
+                                    // holding the audio sources.
+                                    if (daemonStatus.state != DaemonManager.DaemonState.NOT_RUNNING) R.string.daemon_stop
                                     else R.string.daemon_start
                                 ),
                                 onAction = {
                                     Thread {
-                                        // The start outcome is told to
-                                        // the user (1.4.1): in 1.4.0 the
-                                        // button failed silently when
-                                        // Wi-Fi was off — only the log
-                                        // said "start skipped", so the
-                                        // user kept tapping it.
-                                        var result: DaemonManager.StartResult? = null
+                                        // The outcome is told to the
+                                        // user (1.4.1, 1.4.4): in 1.4.0
+                                        // the button failed silently
+                                        // when Wi-Fi was off — only the
+                                        // log said "start skipped", so
+                                        // the user kept tapping it.
+                                        var startResult: DaemonManager.StartResult? = null
+                                        var stopResult: DaemonManager.StopResult? = null
                                         try {
-                                            if (daemonStatus.state == DaemonManager.DaemonState.RUNNING) {
-                                                DaemonManager.stopDaemon(ctx)
+                                            if (daemonStatus.state != DaemonManager.DaemonState.NOT_RUNNING) {
+                                                stopResult = DaemonManager.stopDaemon(ctx)
+                                                if (stopResult == DaemonManager.StopResult.STOPPED ||
+                                                    stopResult == DaemonManager.StopResult.STOP_REQUESTED
+                                                ) {
+                                                    // The stop must
+                                                    // stick: a stop
+                                                    // disables the
+                                                    // auto-start on the
+                                                    // next ADB connect
+                                                    // (1.4.4). The
+                                                    // Start button
+                                                    // re-enables it.
+                                                    DaemonManager.setEnabled(ctx, false)
+                                                }
                                             } else {
-                                                result = DaemonManager.ensureStarted(ctx, lock.recordAll)
+                                                DaemonManager.setEnabled(ctx, true)
+                                                startResult = DaemonManager.ensureStarted(ctx, lock.recordAll)
                                             }
                                         } catch (_: Throwable) {
-                                            result = DaemonManager.StartResult.FAILED
+                                            startResult = DaemonManager.StartResult.FAILED
                                         }
-                                        val started = result
-                                        if (started != null) {
+                                        val started = startResult
+                                        val stopped = stopResult
+                                        if (started != null || stopped != null) {
                                             runOnUiThread {
                                                 Toast.makeText(
                                                     ctx,
                                                     getString(
-                                                        when (started) {
-                                                            DaemonManager.StartResult.NO_ADB -> R.string.daemon_needs_wifi
-                                                            DaemonManager.StartResult.FAILED -> R.string.daemon_start_failed
-                                                            DaemonManager.StartResult.STARTED -> R.string.daemon_started
-                                                            DaemonManager.StartResult.ALREADY_RUNNING -> R.string.daemon_started
+                                                        when {
+                                                            stopped == DaemonManager.StopResult.STOPPED -> R.string.daemon_stopped
+                                                            stopped == DaemonManager.StopResult.STOP_REQUESTED -> R.string.daemon_stop_requested
+                                                            stopped == DaemonManager.StopResult.FAILED -> R.string.daemon_stop_failed
+                                                            stopped == DaemonManager.StopResult.NO_ADB -> R.string.daemon_stop_requested
+                                                            started == DaemonManager.StartResult.NO_ADB -> R.string.daemon_needs_wifi
+                                                            started == DaemonManager.StartResult.FAILED -> R.string.daemon_start_failed
+                                                            started == DaemonManager.StartResult.STARTED -> R.string.daemon_started
+                                                            started == DaemonManager.StartResult.ALREADY_RUNNING -> R.string.daemon_started
+                                                            started == DaemonManager.StartResult.DISABLED -> R.string.daemon_start_failed
+                                                            else -> R.string.daemon_start_failed
                                                         }
                                                     ),
-                                                    if (started == DaemonManager.StartResult.STARTED ||
+                                                    if (stopped == DaemonManager.StopResult.STOPPED ||
+                                                        started == DaemonManager.StartResult.STARTED ||
                                                         started == DaemonManager.StartResult.ALREADY_RUNNING
                                                     ) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
                                                 ).show()

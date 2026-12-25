@@ -17,11 +17,24 @@ import org.json.JSONObject
  * - starts the daemon whenever ADB is available and the daemon
  *   is not alive (stale/missing heartbeat), and writes the
  *   recordAll config file so the daemon knows the toggle state;
- * - stops the daemon on request (writes the stop file, then a
- *   kill as a fallback if the heartbeat is still fresh);
+ * - stops the daemon on request (stop file, then a kill by pid
+ *   as a fallback if the process is still alive) and VERIFIES it
+ *   is gone — the old stop only wrote the file and hoped;
  * - reports daemon state for the Settings page (running/not
  *   running, last heartbeat) — readable directly from the
- *   world-readable heartbeat file, without ADB;
+ *   world-readable heartbeat file, without ADB.
+ *
+ * 1.4.4 — the file-based state turned out to be blind: the app
+ * reads the heartbeat/.rec files directly, but those reads can
+ * fail under SELinux, so the app reported alive=false minutes
+ * after a successful start (2026-12-25 23:31 log) and the
+ * Settings row then offered no Stop at all (it only believes
+ * RUNNING). [probeDaemon] asks the shell itself whether the
+ * daemon process is alive (pid from the lock file, /proc +
+ * cmdline check) — the shell can always read its own files, so
+ * the probe is the ground truth whenever ADB is connected. The
+ * status row and the stop action use it; the cheap file read is
+ * only the fallback when ADB is down.
  * - fetches finalized daemon recordings whenever ADB is
  *   available (on MainActivity resume after connect): streams
  *   each .m4a back via `cat`, validates it (MP4 ftyp + size),
@@ -76,7 +89,37 @@ object DaemonManager {
 
     /** Outcome of a daemon start attempt (1.4.1): the UI tells the
      *  user which one happened instead of failing silently. */
-    enum class StartResult { ALREADY_RUNNING, STARTED, NO_ADB, FAILED }
+    enum class StartResult { ALREADY_RUNNING, STARTED, NO_ADB, FAILED, DISABLED }
+
+    /** Outcome of a daemon stop attempt (1.4.4). STOP_REQUESTED
+     *  means the stop file was written but the process could not be
+     *  verified gone (no ADB to ask the shell) — the daemon sees
+     *  the file within ~2 s and exits on its own. */
+    enum class StopResult { STOPPED, STOP_REQUESTED, NO_ADB, FAILED }
+
+    /** Ground truth about the daemon process, from the shell (1.4.4). */
+    data class DaemonProbe(
+        val processAlive: Boolean,
+        val pid: Long,
+        val recording: Boolean,
+        /** Last heartbeat timestamp (ms), 0 when unreadable. */
+        val heartbeatMs: Long
+    )
+
+    // The user can stop the daemon from Settings (1.4.4): a stop
+    // must stick, so the auto-start on every ADB connect must not
+    // undo it right away. The Start button sets this back to true.
+    private const val PREFS_DAEMON = "call_recorder_daemon"
+    private const val KEY_DAEMON_ENABLED = "daemon_enabled"
+
+    fun isEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_DAEMON, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DAEMON_ENABLED, true)
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_DAEMON, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DAEMON_ENABLED, enabled).apply()
+    }
 
     data class DaemonStatus(
         val state: DaemonState,
@@ -117,13 +160,92 @@ object DaemonManager {
     fun isRunning(): Boolean = status().state == DaemonState.RUNNING
 
     /**
-     * True when the daemon is currently recording a call: the .rec
-     * flag exists AND the heartbeat is fresh. The freshness check
-     * guards against a stale flag left behind by a killed daemon.
-     * Used by RecordingService to stand down instead of starting a
-     * live capture of the same call.
+     * Ground truth about the daemon process, asked of the shell
+     * itself (1.4.4). The file-based status() above reads the
+     * heartbeat/.rec files directly from the app process — but
+     * those reads can fail under SELinux, so the app can report
+     * alive=false while a daemon is running and holding the audio
+     * sources (the 2026-12-25 23:31 log: start issued with
+     * connectTls ok, yet alive=false at live start, and the live
+     * recording came out silent). The shell (UID 2000) can always
+     * read its own files and /proc, so one shell command settles
+     * it: the pid from the lock file, whether /proc/<pid> exists
+     * AND its cmdline is our DaemonMain (so a recycled pid is
+     * never mistaken for the daemon), whether the .rec flag
+     * exists, and the heartbeat content. Null when ADB is not
+     * connected — the status check below is a cheap flag read,
+     * so a probe never triggers a connect attempt.
      */
-    fun isDaemonRecording(): Boolean {
+    fun probeDaemon(context: Context): DaemonProbe? {
+        return try {
+            if (AdbShellCapture.status(context) != AdbShellCapture.STATUS_CONNECTED) return null
+            val out = AdbShellCapture.runShellText(
+                context,
+                "pid=$(cat $LOCK_FILE 2>/dev/null); alive=0; " +
+                    "if [ -n \"\$pid\" ] && [ -d /proc/\$pid ] && tr '\\0' ' ' < /proc/\$pid/cmdline 2>/dev/null | grep -q DaemonMain; then alive=1; fi; " +
+                    "rec=0; [ -f $REC_FLAG_FILE ] && rec=1; " +
+                    "hb=$(cat $HB_FILE 2>/dev/null); " +
+                    "echo \"daemon-probe alive=\$alive lockpid=\$pid rec=\$rec hb=\$hb\"",
+                15_000
+            ) ?: return null
+            val alive = Regex("alive=(\\d)").find(out)?.groupValues?.get(1) == "1"
+            val pid = Regex("lockpid=(\\d+)").find(out)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            val rec = Regex("rec=(\\d)").find(out)?.groupValues?.get(1) == "1"
+            val hb = Regex("hb=(\\d+)").find(out)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            DaemonProbe(alive, pid, rec, hb)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Daemon status, preferring the shell probe when ADB is
+     * connected (1.4.4) and falling back to the heartbeat file
+     * read when it is not. The process being alive is the ground
+     * truth; the heartbeat timestamp comes from the shell-read
+     * file, so the "last seen" time is real even when the app
+     * cannot read the file directly.
+     */
+    fun refreshStatus(context: Context): DaemonStatus {
+        return try {
+            val probe = probeDaemon(context)
+            if (probe != null) {
+                if (probe.processAlive) DaemonStatus(DaemonState.RUNNING, probe.heartbeatMs)
+                else DaemonStatus(DaemonState.NOT_RUNNING, probe.heartbeatMs)
+            } else {
+                status()
+            }
+        } catch (_: Throwable) {
+            status()
+        }
+    }
+
+    /**
+     * True when the daemon is currently recording a call. Prefers
+     * the shell probe when ADB is connected (1.4.4) — the old
+     * file-only check below can be blind when the app cannot read
+     * the daemon's .rec flag, and a blind "false" at call start
+     * let the app start a live capture on top of a daemon that was
+     * already holding the sources. Falls back to the file check
+     * when there is no ADB connection to ask.
+     */
+    fun isDaemonRecording(context: Context? = null): Boolean {
+        if (context != null) {
+            try {
+                val probe = probeDaemon(context)
+                if (probe != null) return probe.processAlive && probe.recording
+            } catch (_: Throwable) {
+            }
+        }
+        return isDaemonRecordingFile()
+    }
+
+    /** File-only recording check (see [isDaemonRecording]): the .rec
+     *  flag exists AND the heartbeat is fresh. The freshness check
+     *  guards against a stale flag left behind by a killed daemon.
+     *  Used by RecordingService to stand down instead of starting a
+     *  live capture of the same call. */
+    private fun isDaemonRecordingFile(): Boolean {
         return try {
             if (!File(REC_FLAG_FILE).exists()) return false
             isRunning()
@@ -149,6 +271,10 @@ object DaemonManager {
      * classpath (same pattern as the live capture).
      */
     fun ensureStarted(context: Context, recordAll: Boolean): StartResult {
+        // The user stopped the daemon from Settings (1.4.4): do not
+        // auto-start it again on the next ADB connect. The Start
+        // button re-enables it first.
+        if (!isEnabled(context)) return StartResult.DISABLED
         if (isRunning()) return StartResult.ALREADY_RUNNING
         // Throttle (1.4.2): a start was issued recently and the
         // heartbeat has not appeared yet — do not launch another
@@ -205,33 +331,107 @@ object DaemonManager {
     }
 
     /**
-     * Stop the daemon: write the stop file (the daemon finalizes
-     * any recording in progress, cleans up and exits), then, if
-     * the heartbeat is still fresh after a short wait, kill the
-     * daemon pid as a fallback. Never throws.
+     * Stop the daemon and VERIFY it is gone (1.4.4). The old stop
+     * only wrote the stop file, slept a fixed 10 s, and ran its
+     * kill fallback only when the (possibly blind) heartbeat read
+     * still said RUNNING — so with an unreadable heartbeat the
+     * kill never ran and nothing proved the process was gone,
+     * while the Settings row offered no Stop at all because it
+     * only believed RUNNING.
+     *
+     * With ADB: ask the shell for the truth first; write the stop
+     * file (the daemon finalizes any recording in progress and
+     * exits); poll the probe for the process to die; if it is
+     * still alive, kill by pid — re-checking the cmdline first so
+     * a recycled pid is never killed — and poll again; report
+     * whether the process is actually gone.
+     *
+     * Without ADB: the daemon pre-creates its stop file
+     * world-writable at startup, so the app can write the stop
+     * request directly (content, not just existence — see
+     * DaemonRunner). The daemon polls it every 2 s and exits;
+     * verification then happens on the next status refresh, when
+     * the heartbeat goes stale.
      */
-    fun stopDaemon(context: Context) {
-        AdbConnectionManager.init(context)
-        if (!AdbShellCapture.ensureConnected(context)) {
-            Diagnostics.log(context, "daemon", "stop skipped, no ADB connection")
-            return
-        }
-        AdbShellCapture.runShellText(context, "touch $STOP_FILE", 10_000)
-        Diagnostics.log(context, "daemon", "stop requested")
-        // Give the daemon up to ~10 s to exit cleanly, then kill
-        // by pid if the heartbeat is still fresh.
-        try {
-            Thread.sleep(10_000)
-        } catch (_: Throwable) {
-        }
-        if (isRunning()) {
-            val lockText = AdbShellCapture.runShellText(context, "cat $LOCK_FILE", 10_000)
-            val pid = lockText?.trim()?.toLongOrNull()
-            if (pid != null) {
-                AdbShellCapture.runShellText(context, "kill $pid", 10_000)
-                Diagnostics.log(context, "daemon", "stop fallback: killed pid=$pid")
+    fun stopDaemon(context: Context): StopResult {
+        // No ADB: direct stop-file write (see above). The file only
+        // exists when a daemon created it at startup; without it
+        // there is no channel to the daemon at all.
+        if (AdbShellCapture.status(context) != AdbShellCapture.STATUS_CONNECTED) {
+            return try {
+                val f = File(STOP_FILE)
+                if (!f.exists()) {
+                    Diagnostics.log(context, "daemon", "stop skipped, no ADB connection and no stop file")
+                    return StopResult.NO_ADB
+                }
+                f.writeText("stop\n")
+                Diagnostics.log(context, "daemon", "stop file written directly (no ADB to verify)")
+                StopResult.STOP_REQUESTED
+            } catch (_: Throwable) {
+                Diagnostics.log(context, "daemon", "stop skipped, no ADB connection")
+                StopResult.NO_ADB
             }
         }
+        val before = probeDaemon(context)
+        if (before != null && !before.processAlive) {
+            // Nothing running — clear a stale stop file so the next
+            // start is not blocked by it, and report stopped.
+            AdbShellCapture.runShellText(context, "rm -f $STOP_FILE", 10_000)
+            Diagnostics.log(context, "daemon", "stop: no daemon process running")
+            return StopResult.STOPPED
+        }
+        AdbShellCapture.runShellText(context, "printf 'stop\\n' > $STOP_FILE", 10_000)
+        Diagnostics.log(context, "daemon", "stop requested via shell")
+        // Poll for the process to die (stop file + finalize, ~2 s cadence).
+        var i = 0
+        while (i < 8) {
+            try {
+                Thread.sleep(1000)
+            } catch (_: Throwable) {
+            }
+            val p = probeDaemon(context) ?: break
+            if (!p.processAlive) {
+                Diagnostics.log(context, "daemon", "stop verified: process gone")
+                return StopResult.STOPPED
+            }
+            i++
+        }
+        // Still alive: kill by pid — but only after the shell
+        // confirms the pid is really our daemon (cmdline check),
+        // so a recycled pid is never killed. Then poll again.
+        val pid = before?.pid ?: probeDaemon(context)?.pid ?: 0L
+        if (pid > 0) {
+            AdbShellCapture.runShellText(
+                context,
+                "if [ -d /proc/$pid ] && tr '\\0' ' ' < /proc/$pid/cmdline 2>/dev/null | grep -q DaemonMain; then kill $pid; echo killed; else echo not-daemon; fi",
+                10_000
+            )
+            Diagnostics.log(context, "daemon", "stop fallback: killed pid=$pid")
+            var j = 0
+            while (j < 5) {
+                try {
+                    Thread.sleep(1000)
+                } catch (_: Throwable) {
+                }
+                val p = probeDaemon(context)
+                if (p != null && !p.processAlive) {
+                    Diagnostics.log(context, "daemon", "stop verified after kill: process gone")
+                    return StopResult.STOPPED
+                }
+                j++
+            }
+        }
+        val after = probeDaemon(context)
+        if (after == null) {
+            Diagnostics.log(context, "daemon", "stop requested but unverified (ADB lost)")
+            return StopResult.STOP_REQUESTED
+        }
+        if (!after.processAlive) {
+            Diagnostics.log(context, "daemon", "stop verified: process gone")
+            return StopResult.STOPPED
+        }
+        Diagnostics.log(context, "daemon", "stop FAILED: daemon still alive pid=${after.pid}")
+        return StopResult.FAILED
     }
 
     /**

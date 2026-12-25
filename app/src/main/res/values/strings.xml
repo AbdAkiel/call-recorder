@@ -77,6 +77,9 @@
     <string name="daemon_needs_wifi">To start the background recorder, connect to Wi-Fi once — after that it keeps working with Wi-Fi off.</string>
     <string name="daemon_started">Background recorder started — it keeps working with Wi-Fi off.</string>
     <string name="daemon_start_failed">Could not start the background recorder — try again while on Wi-Fi.</string>
+    <string name="daemon_stopped">Background recorder stopped.</string>
+    <string name="daemon_stop_failed">Could not stop the background recorder — check the diagnostics log.</string>
+    <string name="daemon_stop_requested">Stop requested — the background recorder will stop shortly.</string>
     <string name="settings_record_all">Record all calls automatically</string>
     <string name="settings_excluded_label">Do not record these numbers (comma separated)</string>
     <string name="settings_pin_label">Set / change PIN (min 4 digits)</string>

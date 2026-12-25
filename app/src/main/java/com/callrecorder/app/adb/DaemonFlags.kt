@@ -37,6 +37,7 @@ object DaemonFlags {
     const val PACKAGE_NAME = "com.callrecorder.app"
     const val VOIP_FLAG_NAME = "callrec-voip-active"
     const val APP_REC_FLAG_NAME = "callrec-app-recording"
+    const val STOP_FLAG_NAME = "callrec-daemon.stop"
     const val TMP_DIR = "/data/local/tmp"
     const val VOIP_FLAG_TMP = "$TMP_DIR/$VOIP_FLAG_NAME"
     const val APP_REC_FLAG_TMP = "$TMP_DIR/$APP_REC_FLAG_NAME"
@@ -75,6 +76,29 @@ object DaemonFlags {
         try {
             File("$TMP_DIR/$name").writeText(content)
         } catch (_: Throwable) {
+            // Direct write failed: the app cannot CREATE files in
+            // /data/local/tmp (the directory is not writable by the
+            // app UID), so the flag only exists when the daemon
+            // pre-created it world-writable at its startup. When
+            // ADB is already connected, write it through the shell
+            // instead — the shell owns the directory, so this always
+            // lands. The status check below is a cheap flag read,
+            // so a flag write never triggers a connect attempt
+            // (the beacon runs every 2 s — a connect attempt there
+            // would spam the log and stall the thread).
+            try {
+                if (context != null &&
+                    AdbShellCapture.status(context) == AdbShellCapture.STATUS_CONNECTED
+                ) {
+                    val escaped = content.replace("'", "'\\''")
+                    AdbShellCapture.runShellText(
+                        context,
+                        "printf '%s' '$escaped' > $TMP_DIR/$name; chmod 666 $TMP_DIR/$name",
+                        10_000
+                    )
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -181,6 +205,23 @@ object DaemonFlags {
             f.setReadable(true, false)
             f.setWritable(true, false)
             if (f.length() > 0) f.writeText("")
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Create a /data/local/tmp file world-writable WITHOUT
+     *  truncating it (1.4.4): the daemon pre-creates its stop file
+     *  this way at startup, so the app can write a stop request
+     *  directly without ADB. The stop signal is file CONTENT (see
+     *  DaemonRunner.stopRequested), so an empty pre-created file is
+     *  not a stop request — truncating here would cancel a stop
+     *  request written just before the daemon started. */
+    fun ensureTmpFile(name: String) {
+        try {
+            val f = File("$TMP_DIR/$name")
+            if (!f.exists()) f.createNewFile()
+            f.setReadable(true, false)
+            f.setWritable(true, false)
         } catch (_: Throwable) {
         }
     }

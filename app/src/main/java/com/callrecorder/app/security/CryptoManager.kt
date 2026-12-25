@@ -219,6 +219,46 @@ class CryptoManager(private val context: Context) {
         }
     }
 
+    /**
+     * Decrypt only the first [maxBytes] of plaintext from [input]
+     * (1.4.4 round-trip check). The GCM tag is only verified at
+     * doFinal, which a truncated decrypt never reaches — so this
+     * cannot prove integrity — but it DOES prove the streaming
+     * encrypt wrote the right IV/ciphertext: a broken encrypt
+     * (wrong IV, wrong cipher init, swapped chunks) decrypts to
+     * garbage instead of the raw prefix. Returns null on any
+     * failure. Reads in 64 KB chunks; never holds the whole file.
+     */
+    fun decryptPrefix(input: File, maxBytes: Int): ByteArray? {
+        return try {
+            FileInputStream(input).use { fis ->
+                val iv = ByteArray(IV_SIZE)
+                var read = 0
+                while (read < IV_SIZE) {
+                    val n = fis.read(iv, read, IV_SIZE - read)
+                    if (n < 0) return null
+                    read += n
+                }
+                val cipher = Cipher.getInstance(TRANSFORMATION).apply {
+                    init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_BITS, iv))
+                }
+                val out = ByteArray(maxBytes)
+                var produced = 0
+                val buf = ByteArray(64 * 1024)
+                var n: Int
+                while (produced < maxBytes && fis.read(buf).also { n = it } >= 0) {
+                    val plain = cipher.update(buf, 0, n) ?: continue
+                    val take = minOf(plain.size, maxBytes - produced)
+                    plain.copyInto(out, produced, 0, take)
+                    produced += take
+                }
+                out.copyOf(produced)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun recordingsDir(): File = File(context.filesDir, "recordings").apply { mkdirs() }
     fun tempDir(): File = File(context.filesDir, "tmp").apply { mkdirs() }
     fun sharedCacheDir(): File = File(context.cacheDir, "shared").apply { mkdirs() }

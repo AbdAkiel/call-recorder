@@ -87,7 +87,31 @@ object RecordingImporter {
         } catch (_: Exception) {
             -1L
         }
+        // Round-trip check (1.4.4): capture the raw prefix BEFORE
+        // encryptFile — it wipes and deletes the raw file — then
+        // compare it with the decrypted prefix of the stored file.
+        // The 1.4.2 streaming encrypt was never proven on-device;
+        // a mismatch names it as the cause in the next log.
+        val rawPrefix: ByteArray? = try {
+            val buf = ByteArray(64 * 1024)
+            java.io.FileInputStream(rawFile).use { fis ->
+                val n = fis.read(buf)
+                if (n < 0) byteArrayOf() else buf.copyOf(n)
+            }
+        } catch (_: Exception) {
+            null
+        }
         if (crypto.encryptFile(rawFile, encFile)) {
+            try {
+                val decrypted = crypto.decryptPrefix(encFile, 64 * 1024)
+                val ok = rawPrefix != null && decrypted != null &&
+                    decrypted.contentEquals(rawPrefix)
+                Diagnostics.log(
+                    context, "save",
+                    "decrypt round-trip prefix ${if (ok) "OK" else "MISMATCH"} for $encName"
+                )
+            } catch (_: Exception) {
+            }
             RecordingRepository(context).add(
                 Recording(
                     id = UUID.randomUUID().toString(),

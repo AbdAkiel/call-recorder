@@ -77,6 +77,9 @@
     <string name="daemon_needs_wifi">لتشغيل المسجّل في الخلفية، اتصل بالواي فاي مرة واحدة — بعدها بيضل يشتغل والواي فاي مسكّر.</string>
     <string name="daemon_started">اشتغل المسجّل في الخلفية — بيضل يشتغل والواي فاي مسكّر.</string>
     <string name="daemon_start_failed">ما قدرنا نشغّل المسجّل في الخلفية — جرّب مرة تانية وأنت متصل بالواي فاي.</string>
+    <string name="daemon_stopped">تم إيقاف المسجّل في الخلفية.</string>
+    <string name="daemon_stop_failed">ما قدرنا نوقف المسجّل في الخلفية — راجع سجل التشخيص.</string>
+    <string name="daemon_stop_requested">تم طلب الإيقاف — رح يوقف المسجّل في الخلفية قريباً.</string>
     <string name="settings_record_all">تسجيل كل المكالمات تلقائياً</string>
     <string name="settings_excluded_label">لا تسجل هذه الأرقام (مفصولة بفاصلة)</string>
     <string name="settings_pin_label">تعيين / تغيير PIN (4 أرقام على الأقل)</string>
