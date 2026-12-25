@@ -91,6 +91,9 @@ public class ShellMain {
                 // Context) so the app's diagnostics log names the
                 // cause instead of a bare "ERR -1".
                 String detail = engine.getContextError();
+                // Diagnostic (1.3.5): an encoder-stage failure also
+                // prints its stage + exception, not a bare "ERR -6".
+                if (detail == null) detail = engine.getStageError();
                 System.out.println("ERR " + rc + (detail != null ? " " + detail : ""));
                 System.out.flush();
                 System.exit(1);

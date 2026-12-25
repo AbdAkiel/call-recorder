@@ -83,6 +83,18 @@ class ShellAudioEngine {
     var contextError: String? = null
         private set
 
+    /**
+     * Which start() stage failed with ERR_ENCODER and why, if any
+     * (for "ERR -6 <stage>: <exception>"). Diagnostic (1.3.5): the
+     * two ERR_ENCODER sites used to swallow the exception, so the
+     * shell only printed a bare "ERR -6" and the log could not say
+     * which stage failed. Each site now records its stage name and
+     * the exact exception class + message here.
+     */
+    @Volatile
+    var stageError: String? = null
+        private set
+
     @Volatile
     var blocksTotal = 0L
         private set
@@ -136,6 +148,8 @@ class ShellAudioEngine {
         if (active.get()) return ERR_ALREADY
         state = 0
         lastError = 0
+        contextError = null
+        stageError = null
         blocksTotal = 0
         blocksSilentOwn = 0
         blocksSilentOther = 0
@@ -198,11 +212,18 @@ class ShellAudioEngine {
             }
         } catch (e: Throwable) {
             cleanupCaptures()
+            // Diagnostic (1.3.5): name the stage and the exception —
+            // without it the shell only prints a bare "ERR -6".
+            stageError = "sources: ${e.javaClass.simpleName}: ${e.message}"
             lastError = ERR_ENCODER
             state = ERR_ENCODER
             return ERR_ENCODER
         }
 
+        // Diagnostic (1.3.5): the codec step and the muxer step used
+        // to share one catch that swallowed the exception, so a bare
+        // "ERR -6" could not say which of them failed. Split them so
+        // each records its stage and the exact exception.
         try {
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             val format = MediaFormat.createAudioFormat(
@@ -217,6 +238,14 @@ class ShellAudioEngine {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
             encoder = codec
+        } catch (e: Throwable) {
+            cleanupCaptures()
+            stageError = "codec: ${e.javaClass.simpleName}: ${e.message}"
+            lastError = ERR_ENCODER
+            state = ERR_ENCODER
+            return ERR_ENCODER
+        }
+        try {
             muxer = MediaMuxer(
                 pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             )
@@ -227,11 +256,7 @@ class ShellAudioEngine {
             } catch (_: Exception) {
             }
             encoder = null
-            try {
-                muxer?.release()
-            } catch (_: Exception) {
-            }
-            muxer = null
+            stageError = "muxer: ${e.javaClass.simpleName}: ${e.message}"
             lastError = ERR_ENCODER
             state = ERR_ENCODER
             return ERR_ENCODER

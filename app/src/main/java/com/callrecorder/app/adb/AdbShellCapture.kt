@@ -350,10 +350,12 @@ object AdbShellCapture {
         }
         if (!ready || !readyOk.get()) {
             cleanupSession()
-            return StartResult.Failed(
-                ERR_START_TIMEOUT,
-                errLine[0] ?: "shell capture did not report READY"
-            )
+            // Diagnostic (1.3.5): the shell's ERR line now names the
+            // failing stage + exception — log it here so the next
+            // diagnostics log from the user carries it.
+            val detail = errLine[0] ?: "shell capture did not report READY"
+            Diagnostics.log(context, "adb-shell", "start failed mode=${modeName(mode)}: $detail")
+            return StartResult.Failed(ERR_START_TIMEOUT, detail)
         }
         return StartResult.Ok(mode)
     }
