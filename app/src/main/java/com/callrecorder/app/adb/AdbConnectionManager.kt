@@ -18,7 +18,8 @@ import java.util.concurrent.TimeUnit
  * address), never to another machine. Pairing is the one-time step
  * where adbd learns to trust our key; afterwards [ensureConnected]
  * reconnects without asking again (as long as wireless debugging is
- * on and Wi-Fi is available).
+ * on — the loopback endpoint 127.0.0.1:5555 works even with Wi-Fi
+ * off, 1.3.8).
  *
  * No second app is involved: this is the built-in ADB path, the
  * self-contained alternative to Shizuku.

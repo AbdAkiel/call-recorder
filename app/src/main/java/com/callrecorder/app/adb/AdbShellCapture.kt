@@ -23,9 +23,12 @@ import java.util.concurrent.atomic.AtomicLong
  *    with pairing code", 6-digit code). [pair] finds the pairing
  *    service over mDNS and runs the SPAKE2/TLS handshake through
  *    libadb-android; adbd then trusts our key permanently.
- * 2. Every call: [ensureConnected] reconnects to adbd over TLS
- *    (auto-discovery of the connect port, which changes on every
- *    toggle). No second app is involved at any point.
+ * 2. Every call: [ensureConnected] reconnects to adbd over TLS.
+ *    It tries the loopback endpoint 127.0.0.1:5555 first (1.3.8,
+ *    the LADB pattern — adbd listens there whenever wireless
+ *    debugging is on, even with Wi-Fi off), then the mDNS-discovered
+ *    connect service, then port 5555 on the paired Wi-Fi host.
+ *    No second app is involved at any point.
  * 3. Capture: the app opens an `adb shell` stream and runs the
  *    recording engine inside the shell process with
  *    `CLASSPATH=<apk> app_process /system/bin ...ShellMain` — the
@@ -235,6 +238,13 @@ object AdbShellCapture {
             Diagnostics.log(context, "adb-connect", "not paired (pair first)")
             return false
         }
+        // Loopback first (1.3.8): adbd's TLS connect service listens
+        // on 127.0.0.1:5555 whenever wireless debugging is on — the
+        // LADB pattern. It needs no Wi-Fi radio and no mDNS, so
+        // recording keeps working with Wi-Fi off. A refused
+        // connection is instant on loopback and only logs; the
+        // Wi-Fi paths below run after it.
+        if (tryLoopback(context)) return true
         return try {
             val ok = AdbConnectionManager.connectTls(context, timeoutMs.toLong())
             connected = ok
@@ -279,6 +289,43 @@ object AdbShellCapture {
                 "connectTls threw $lastDetail — trying 5555 fallback"
             )
             connectFallback5555(context)
+        }
+    }
+
+    /**
+     * Loopback connect (1.3.8): 127.0.0.1:5555 with the paired
+     * identity. adbd listens there whenever wireless debugging is
+     * on, even with Wi-Fi off, so this is the path that keeps
+     * recording working without a network. A refused connection is
+     * instant on loopback; any failure only logs and lets the
+     * Wi-Fi paths run after it.
+     */
+    private fun tryLoopback(context: Context): Boolean {
+        return try {
+            val ok = AdbConnectionManager.connect("127.0.0.1", 5555)
+            connected = ok
+            if (ok) {
+                Diagnostics.log(context, "adb-connect", "loopback 127.0.0.1:5555 ok")
+            } else {
+                Diagnostics.log(context, "adb-connect", "loopback 127.0.0.1:5555 refused")
+            }
+            ok
+        } catch (e: AdbPairingRequiredException) {
+            AdbConnectionManager.setPaired(context, false)
+            connected = false
+            lastDetail = "pairing required"
+            Diagnostics.log(
+                context, "adb-connect",
+                "loopback pairing required — paired flag cleared, pair again"
+            )
+            false
+        } catch (t: Throwable) {
+            connected = false
+            Diagnostics.log(
+                context, "adb-connect",
+                "loopback threw ${t.javaClass.simpleName}: ${t.message}"
+            )
+            false
         }
     }
 
