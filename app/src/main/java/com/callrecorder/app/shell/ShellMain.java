@@ -168,7 +168,12 @@ public class ShellMain {
             while ((n = fis.read(buf)) >= 0) out.write(buf, 0, n);
             out.flush();
             fis.close();
-            System.out.println("DONE bytes=" + bytes + " " + engine.statusLine());
+            // Diagnostic (1.3.7): the temp file's length is the ground
+            // truth — the app compares it with the bytes it received.
+            // A 0-byte file here means the engine never wrote, not a
+            // transfer failure.
+            System.out.println("DONE bytes=" + bytes + " file=" + tempFile.length()
+                    + " " + engine.statusLine());
             System.out.flush();
         } catch (Throwable t) {
             try {

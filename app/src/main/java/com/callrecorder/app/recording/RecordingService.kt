@@ -391,13 +391,24 @@ class RecordingService : Service() {
     }
 
     private fun stopRecording() {
-        try {
-            stopRecordingInner()
-        } catch (e: Exception) {
-            Diagnostics.log(this, "stop", "FAILED ${e.javaClass.simpleName}: ${e.message}")
-            isRecording = false
-            try { stopSelf() } catch (_: Exception) {}
+        // Finalizing an ADB shell capture can take tens of seconds
+        // (engine stop + streaming a long call's file back), so the
+        // stop wait is two phases now (see AdbShellCapture.stop). Never
+        // block the caller on that: CallReceiver.onReceive and
+        // onStartCommand both run on the main thread, and a long block
+        // there ANRs — and an ANR mid-stop loses the recording anyway.
+        // Mic/Shizuku stops are instant, so they keep the
+        // synchronous path.
+        val run = {
+            try {
+                stopRecordingInner()
+            } catch (e: Exception) {
+                Diagnostics.log(this, "stop", "FAILED ${e.javaClass.simpleName}: ${e.message}")
+                isRecording = false
+                try { stopSelf() } catch (_: Exception) {}
+            }
         }
+        if (adbCapture) Thread(run, "rec-stop").start() else run()
     }
 
     @Synchronized
@@ -419,10 +430,12 @@ class RecordingService : Service() {
             // the .m4a complete and ready to encrypt.
             val bytes = AdbShellCapture.stop()
             val shellStatus = AdbShellCapture.shellStatus()
+            val stopReport = AdbShellCapture.stopReport()
             Diagnostics.log(
                 this, "stop",
                 "adb $captureMode stopped, bytes=$bytes" +
-                    if (shellStatus != null) ", $shellStatus" else ""
+                    if (shellStatus != null) ", $shellStatus" else "" +
+                    if (stopReport != null) " [$stopReport]" else ""
             )
         } else if (shizukuCapture) {
             // Finalize the file in the shell process first: only then is

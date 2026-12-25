@@ -55,7 +55,17 @@ object AdbShellCapture {
     private const val CONNECT_TIMEOUT_CALL_MS = 6_000
     private const val SHELL_READY_TIMEOUT_MS = 5_000L
     private const val AUDIO_SOCKET_TIMEOUT_MS = 5_000
-    private const val STOP_TIMEOUT_MS = 10_000L
+    // Stop waits for the shell to finalize the file and stream it back.
+    // A long call's file is big and engine.stop() alone can take ~10 s
+    // (capture/encoder thread joins), so the old single 10 s wait raced
+    // the shell: on timeout the app closed the audio socket while the
+    // shell was still finalizing/streaming, and the recording came back
+    // 0 bytes with no DONE line. Two phases now: "stop" over the shell
+    // stream, then — if nothing arrives — closing the shell stream
+    // (stdin EOF, which ShellMain treats as "stop") while the audio
+    // socket stays open so the file can still arrive.
+    private const val STOP_TIMEOUT_MS = 20_000L
+    private const val STOP_TIMEOUT_PHASE2_MS = 20_000L
 
     const val ERR_NOT_PAIRED = -21
     const val ERR_CONNECT = -22
@@ -96,6 +106,26 @@ object AdbShellCapture {
 
     private val bytesWritten = AtomicLong(0)
     private var currentMode = 0
+
+    // Stop diagnostics (1.3.7): the 1.3.6 log could not say whether the
+    // shell died mid-call or the stop never reached it — bytes=0, no
+    // DONE line, last shell line still READY. These timestamps name it
+    // next time: when the shell's stdout closed, when the audio reader
+    // hit EOF and with how many bytes, and what stop() itself saw.
+    @Volatile
+    private var captureStartMs = 0L
+
+    @Volatile
+    private var shellExitedAtMs = 0L
+
+    @Volatile
+    private var audioEofAtMs = 0L
+
+    @Volatile
+    private var audioEofBytes = 0L
+
+    @Volatile
+    private var lastStopReport: String? = null
 
     /** Human-readable mode name for the diagnostics log. */
     fun modeName(mode: Int): String = when (mode) {
@@ -214,6 +244,11 @@ object AdbShellCapture {
                 } catch (_: Exception) {
                     null
                 }
+                // Persist the host of every successful connect, not just
+                // pairing: the phone changes Wi-Fi networks (the 1.3.6
+                // log went 192.168.178.52 -> 192.168.0.157) and the 5555
+                // fallback is useless without a host to try.
+                if (host != null) AdbConnectionManager.setPairedHost(context, host)
                 Diagnostics.log(
                     context, "adb-connect",
                     "connectTls ok" + (host?.let { " host=$it" } ?: "")
@@ -319,6 +354,11 @@ object AdbShellCapture {
         bytesWritten.set(0)
         readerDone = CountDownLatch(1)
         lastShellLine = null
+        captureStartMs = 0L
+        shellExitedAtMs = 0L
+        audioEofAtMs = 0L
+        audioEofBytes = 0L
+        lastStopReport = null
         val readyLatch = CountDownLatch(1)
         val readyOk = AtomicBoolean(false)
         val errLine = arrayOfNulls<String>(1)
@@ -357,32 +397,86 @@ object AdbShellCapture {
             Diagnostics.log(context, "adb-shell", "start failed mode=${modeName(mode)}: $detail")
             return StartResult.Failed(ERR_START_TIMEOUT, detail)
         }
+        captureStartMs = System.currentTimeMillis()
         return StartResult.Ok(mode)
     }
 
     /**
      * Stop the shell capture and finalize the file. Returns encoded
      * bytes written, or 0 when nothing arrived.
+     *
+     * Two phases (1.3.7): the 1.3.6 log showed a 105-minute adb-sim
+     * call coming back 0 bytes with no DONE line — the file either
+     * never left the shell (shell died mid-call, or "stop" never
+     * reached it) or the old single 10 s wait expired while the shell
+     * was still finalizing/streaming, and cleanupSession() then closed
+     * the audio socket under the transfer. Phase 1 waits for the
+     * normal path; phase 2 closes only the shell stream — stdin EOF,
+     * which ShellMain treats as "stop" — while the audio socket stays
+     * open so the finished file can still arrive.
+     *
+     * Runs on a worker thread now (RecordingService dispatches the
+     * stop there): the two phases can take up to 40 s in the worst
+     * case, and the stop used to run on the main thread, where a long
+     * block ANRs the call-ended receiver.
      */
     @Synchronized
     fun stop(): Long {
         val s = stream
+        if (s == null && currentMode == 0) return 0
+        val stopStartedAt = System.currentTimeMillis()
+        val shellExitedBeforeStop = shellExitedAtMs
+        var stopSent = false
         try {
             s?.openOutputStream()?.apply {
                 write("stop\n".toByteArray())
                 flush()
             }
+            stopSent = s != null
         } catch (_: Exception) {
         }
-        try {
+        var phase = 1
+        var done = try {
             readerDone.await(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {
+            false
+        }
+        val shellAliveAtStop = shellExitedAtMs == 0L
+        if (!done) {
+            // The "stop" may never have reached the shell (dead
+            // AdbStream): closing the shell stream gives the shell
+            // stdin EOF, which ShellMain treats as "stop". The audio
+            // socket stays open — closing it here is what lost the
+            // 1.3.6 recording.
+            phase = 2
+            try {
+                s?.close()
+            } catch (_: Exception) {
+            }
+            done = try {
+                readerDone.await(STOP_TIMEOUT_PHASE2_MS, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                false
+            }
         }
         val bytes = bytesWritten.get()
+        lastStopReport = "stopSent=$stopSent phase=$phase done=$done " +
+            "shellAliveAtStop=$shellAliveAtStop " +
+            "shellEofAt=${formatSinceStart(shellExitedBeforeStop)} " +
+            "audioEofAt=${formatSinceStart(audioEofAtMs)} " +
+            "audioEofBytes=$audioEofBytes bytes=$bytes " +
+            "elapsedMs=${System.currentTimeMillis() - stopStartedAt}"
         cleanupSession()
         currentMode = 0
         return bytes
     }
+
+    /** Seconds since capture start, or "-" when the event never fired. */
+    private fun formatSinceStart(atMs: Long): String =
+        if (atMs == 0L || captureStartMs == 0L) "-" else "${(atMs - captureStartMs) / 1000}s"
+
+    /** Detail of the last stop() for the diagnostics log (may be null). */
+    fun stopReport(): String? = lastStopReport
 
     /** True when a shell capture is currently running. */
     fun isCapturing(): Boolean = stream != null && currentMode != 0
@@ -434,7 +528,11 @@ object AdbShellCapture {
             }
         } catch (_: Exception) {
         } finally {
-            // EOF (shell exited): never leave start() waiting.
+            // EOF (shell exited): never leave start() waiting. Record
+            // when the shell's stdout closed (1.3.7): a mid-call time
+            // means the shell died during the call; a time at stop
+            // means it was alive until the end.
+            if (shellExitedAtMs == 0L) shellExitedAtMs = System.currentTimeMillis()
             readyLatch.countDown()
         }
     }
@@ -454,6 +552,12 @@ object AdbShellCapture {
             }
         } catch (_: Exception) {
         } finally {
+            // Diagnostic (1.3.7): when the audio reader hit EOF and
+            // with how many bytes — a mid-call EOF with 0 bytes means
+            // the shell died during the call; an EOF at stop time with
+            // the full file means the transfer worked.
+            audioEofAtMs = System.currentTimeMillis()
+            audioEofBytes = bytesWritten.get()
             readerDone.countDown()
         }
     }
