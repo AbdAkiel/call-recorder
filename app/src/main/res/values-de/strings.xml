@@ -65,7 +65,15 @@
     <string name="delete_confirm">Löschen</string>
     <string name="cancel">Abbrechen</string>
     <string name="save">Speichern</string>
+    <string name="back">Zurück</string>
     <string name="settings_title">Einstellungen</string>
+    <string name="daemon_title">Hintergrund-Rekorder</string>
+    <string name="daemon_desc_running">Läuft — nimmt Anrufe auch bei ausgeschaltetem WLAN auf. Die App holt die Aufnahmen, sobald WLAN wieder an ist.</string>
+    <string name="daemon_desc_not_running">Läuft nicht — Anrufe werden nur aufgenommen, solange die App über WLAN verbunden ist. Tippe auf Start, während WLAN an ist.</string>
+    <string name="daemon_desc_unknown">Status unbekannt — öffne die App bei eingeschaltetem WLAN, um zu prüfen.</string>
+    <string name="daemon_last_heartbeat">Zuletzt gesehen %1$s</string>
+    <string name="daemon_start">Start</string>
+    <string name="daemon_stop">Stopp</string>
     <string name="settings_record_all">Alle Anrufe automatisch aufnehmen</string>
     <string name="settings_excluded_label">Diese Nummern nicht aufnehmen (durch Komma getrennt)</string>
     <string name="settings_pin_label">PIN festlegen / ändern (mind. 4 Ziffern)</string>

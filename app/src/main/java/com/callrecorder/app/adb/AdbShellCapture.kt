@@ -363,6 +363,119 @@ object AdbShellCapture {
     }
 
     /**
+     * Run a short shell command and return its stdout text (null when
+     * the shell could not be opened). Used by the daemon manager
+     * (1.4.0) for heartbeat checks, file listings and control files.
+     * The command must terminate on its own; the wait is capped at
+     * [timeoutMs] and the stream is closed on timeout. Blocking; call
+     * on a worker thread.
+     */
+    fun runShellText(context: Context, cmd: String, timeoutMs: Long = 15_000): String? {
+        AdbConnectionManager.init(context)
+        if (!ensureConnected(context)) return null
+        val stream = try {
+            AdbConnectionManager.openStream("shell:$cmd")
+        } catch (_: Exception) {
+            return null
+        }
+        val out = StringBuilder()
+        val done = CountDownLatch(1)
+        Thread({
+            try {
+                val reader = stream.openInputStream().bufferedReader()
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    out.append(line).append('\n')
+                }
+            } catch (_: Exception) {
+            } finally {
+                done.countDown()
+            }
+        }, "adb-shell-text").apply { isDaemon = true; start() }
+        try {
+            done.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+        }
+        try {
+            stream.close()
+        } catch (_: Exception) {
+        }
+        return out.toString()
+    }
+
+    /** Size in bytes of a file in the shell (via `stat`), or null. */
+    fun remoteFileSize(context: Context, remotePath: String): Long? {
+        val out = runShellText(context, "stat -c %s $remotePath", 10_000) ?: return null
+        return out.trim().toLongOrNull()
+    }
+
+    /**
+     * Download a file from the shell (`cat`) into [localFile].
+     * Returns true only when the download is complete: the byte
+     * count matches [expectedSize] (when known) and the file starts
+     * with an MP4 "ftyp" box — a shell error message (e.g. "No such
+     * file") would fail both checks instead of being imported as a
+     * recording. Blocking; call on a worker thread.
+     */
+    fun fetchShellFile(
+        context: Context,
+        remotePath: String,
+        localFile: File,
+        expectedSize: Long
+    ): Boolean {
+        AdbConnectionManager.init(context)
+        if (!ensureConnected(context)) return false
+        val stream = try {
+            AdbConnectionManager.openStream("shell:cat $remotePath")
+        } catch (_: Exception) {
+            return false
+        }
+        var bytes = 0L
+        var ok = false
+        try {
+            java.io.FileOutputStream(localFile).use { out ->
+                val input = stream.openInputStream()
+                val buf = ByteArray(8192)
+                var n: Int
+                while (input.read(buf).also { n = it } >= 0) {
+                    out.write(buf, 0, n)
+                    bytes += n
+                }
+                out.flush()
+            }
+            ok = bytes > 0 && (expectedSize <= 0 || bytes == expectedSize) &&
+                isMp4(localFile)
+        } catch (_: Exception) {
+            ok = false
+        } finally {
+            try {
+                stream.close()
+            } catch (_: Exception) {
+            }
+        }
+        if (!ok) {
+            try {
+                localFile.delete()
+            } catch (_: Exception) {
+            }
+        }
+        return ok
+    }
+
+    /** True when the file starts with an MP4 ftyp box. */
+    private fun isMp4(file: File): Boolean {
+        return try {
+            val head = ByteArray(8)
+            java.io.FileInputStream(file).use { it.read(head) }
+            head.size >= 8 && head[4] == 'f'.code.toByte() &&
+                head[5] == 't'.code.toByte() && head[6] == 'y'.code.toByte() &&
+                head[7] == 'p'.code.toByte()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Start a shell capture into [outputFile] (the app's temp file).
      * The shell process streams the finished .m4a back over a
      * loopback socket. Returns [StartResult.Ok] with the mode, or

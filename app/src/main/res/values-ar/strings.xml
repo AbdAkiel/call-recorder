@@ -65,7 +65,15 @@
     <string name="delete_confirm">حذف</string>
     <string name="cancel">إلغاء</string>
     <string name="save">حفظ</string>
+    <string name="back">رجوع</string>
     <string name="settings_title">الإعدادات</string>
+    <string name="daemon_title">المسجّل في الخلفية</string>
+    <string name="daemon_desc_running">يعمل — يسجّل المكالمات حتى مع إيقاف الواي فاي. يجمع التطبيق التسجيلات عند عودة الواي فاي.</string>
+    <string name="daemon_desc_not_running">لا يعمل — تُسجَّل المكالمات فقط أثناء اتصال التطبيق عبر الواي فاي. اضغط «تشغيل» وأنت متصل بالواي فاي.</string>
+    <string name="daemon_desc_unknown">الحالة غير معروفة — افتح التطبيق وأنت متصل بالواي فاي للتحقق.</string>
+    <string name="daemon_last_heartbeat">آخر ظهور %1$s</string>
+    <string name="daemon_start">تشغيل</string>
+    <string name="daemon_stop">إيقاف</string>
     <string name="settings_record_all">تسجيل كل المكالمات تلقائياً</string>
     <string name="settings_excluded_label">لا تسجل هذه الأرقام (مفصولة بفاصلة)</string>
     <string name="settings_pin_label">تعيين / تغيير PIN (4 أرقام على الأقل)</string>

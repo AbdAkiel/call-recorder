@@ -65,7 +65,15 @@
     <string name="delete_confirm">Delete</string>
     <string name="cancel">Cancel</string>
     <string name="save">Save</string>
+    <string name="back">Back</string>
     <string name="settings_title">Settings</string>
+    <string name="daemon_title">Background recorder</string>
+    <string name="daemon_desc_running">Running — records calls even with Wi-Fi off. The app collects the recordings when Wi-Fi is back on.</string>
+    <string name="daemon_desc_not_running">Not running — calls are only recorded while the app is connected over Wi-Fi. Tap Start while on Wi-Fi.</string>
+    <string name="daemon_desc_unknown">Status unknown — open the app while on Wi-Fi to check.</string>
+    <string name="daemon_last_heartbeat">Last seen %1$s</string>
+    <string name="daemon_start">Start</string>
+    <string name="daemon_stop">Stop</string>
     <string name="settings_record_all">Record all calls automatically</string>
     <string name="settings_excluded_label">Do not record these numbers (comma separated)</string>
     <string name="settings_pin_label">Set / change PIN (min 4 digits)</string>

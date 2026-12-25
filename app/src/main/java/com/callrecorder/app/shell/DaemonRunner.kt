@@ -1,0 +1,470 @@
+package com.callrecorder.app.shell
+
+import android.content.Context
+import android.media.AudioManager
+import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.telephony.TelephonyManager
+import com.callrecorder.app.shizuku.FakeShellContext
+import com.callrecorder.app.shizuku.ShellAudioEngine
+import com.callrecorder.app.shizuku.ShellWorkarounds
+import com.callrecorder.app.shizuku.ShizukuCapture
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import org.json.JSONObject
+
+/**
+ * The persistent recorder daemon (1.4.0).
+ *
+ * Runs in a shell process (UID 2000) that was detached from its
+ * ADB session — see [DaemonMain] — so it keeps running after
+ * Wi-Fi goes off, which is exactly when the live ADB capture
+ * cannot start. It watches call state itself and records with
+ * the same [ShellAudioEngine] the live path uses:
+ *
+ * - SIM calls: TelephonyManager call state (OFFHOOK = a call is
+ *   active). If getCallState() throws (permission), it falls back
+ *   to parsing `dumpsys telephony.registry` output, and if that
+ *   fails too SIM detection is off (logged) while VoIP detection
+ *   keeps working.
+ * - VoIP calls: AudioManager mode == MODE_IN_COMMUNICATION, with
+ *   no SIM call active.
+ *
+ * A recording goes to a seekable temp file in /data/local/tmp and
+ * is finalized as callrec-daemon-<startedAt>.m4a with a .meta
+ * sidecar (startedAt, endedAt, mode, bytes) when the call ends.
+ * The app collects finalized files the next time ADB is
+ * available. Files older than 7 days are pruned by the app on
+ * fetch.
+ *
+ * Coordination with the live capture: the live shell
+ * (ShellMain) creates /data/local/tmp/callrec-live.lock while
+ * capturing. The daemon never starts a recording while that
+ * file exists, checks it again right after starting the
+ * engine, and yields (stops and discards its partial file) if
+ * it appears mid-call — so a call is never recorded twice.
+ * The app, in turn, stands down when the daemon is recording
+ * (see DaemonManager.isDaemonRecording).
+ *
+ * Liveness is visible without ADB: the heartbeat file and the
+ * recording flag are world-readable, so the app can check them
+ * directly. The daemon writes its heartbeat every ~30 s.
+ *
+ * The app writes /data/local/tmp/callrec-daemon.cfg
+ * (recordAll=0/1) while ADB is up; the daemon reads it on every
+ * poll and does not record while recordAll=0. Excluded numbers
+ * cannot be honoured here — the daemon never learns the number
+ * — so daemon recordings are all-calls while the toggle is on.
+ * The daemon stops itself when /data/local/tmp/callrec-daemon.stop
+ * appears (written by the app via a shell command).
+ *
+ * If the system kills the daemon (reboot, memory pressure) the
+ * heartbeat goes stale and the app restarts it the next time ADB
+ * is available. A recording left half-finished by a killed
+ * daemon has no .meta file, so fetch skips it and the 7-day
+ * prune removes it.
+ */
+object DaemonRunner {
+
+    const val TMP_DIR = "/data/local/tmp"
+    const val HB_FILE = "$TMP_DIR/callrec-daemon.hb"
+    const val LOG_FILE = "$TMP_DIR/callrec-daemon.log"
+    const val LOCK_FILE = "$TMP_DIR/callrec-daemon.lock"
+    const val LIVE_LOCK_FILE = "$TMP_DIR/callrec-live.lock"
+    const val REC_FLAG_FILE = "$TMP_DIR/callrec-daemon.rec"
+    const val STOP_FILE = "$TMP_DIR/callrec-daemon.stop"
+    const val CFG_FILE = "$TMP_DIR/callrec-daemon.cfg"
+    const val FILE_PREFIX = "callrec-daemon-"
+
+    private const val POLL_MS = 2000L
+    private const val HEARTBEAT_MS = 30_000L
+    private const val HEARTBEAT_STALE_MS = 90_000L
+    private const val START_RETRY_MS = 10_000L
+    private const val MAX_LOG_BYTES = 64 * 1024L
+
+    private val tsFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    private fun ts(): String = tsFormat.format(Date())
+
+    /** Append one line to the daemon log (best-effort, capped). */
+    @Synchronized
+    fun logLine(msg: String) {
+        try {
+            val f = File(LOG_FILE)
+            if (f.exists() && f.length() > MAX_LOG_BYTES) f.delete()
+            FileOutputStreamAppend(f, "[${ts()}] $msg\n")
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun FileOutputStreamAppend(f: File, text: String) {
+        java.io.FileOutputStream(f, true).use { it.write(text.toByteArray(Charsets.UTF_8)) }
+    }
+
+    /** Make a file world-readable so the app can check it without ADB. */
+    private fun worldReadable(f: File) {
+        try {
+            f.setReadable(true, false)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** True when another daemon instance is alive (lock pid exists in /proc). */
+    private fun anotherDaemonAlive(): Boolean {
+        return try {
+            val lock = File(LOCK_FILE)
+            if (!lock.exists()) return false
+            val pid = lock.readText().trim().toLongOrNull() ?: return false
+            File("/proc/$pid").exists()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Current call state, or null when it cannot be read. */
+    private fun readSimState(tm: TelephonyManager?): Int? {
+        if (tm == null) return null
+        return try {
+            tm.callState
+        } catch (_: SecurityException) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Fallback SIM state from `dumpsys telephony.registry` when
+     * TelephonyManager refuses (permission). Parses the first
+     * "mCallState=N" line (0 idle, 1 ringing, 2 offhook).
+     */
+    private fun readSimStateDumpsys(): Int? {
+        return try {
+            val proc = Runtime.getRuntime().exec(arrayOf("dumpsys", "telephony.registry"))
+            val out = proc.inputStream.bufferedReader().readText()
+            try {
+                proc.waitFor()
+            } catch (_: Exception) {
+            }
+            val idx = out.indexOf("mCallState=")
+            if (idx < 0) return null
+            val digit = out.getOrNull(idx + "mCallState=".length) ?: return null
+            if (!digit.isDigit()) return null
+            digit.digitToInt()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun run() {
+        if (anotherDaemonAlive()) {
+            logLine("daemon already running, exiting")
+            return
+        }
+        val myPid = Process.myPid()
+        try {
+            File(LOCK_FILE).writeText("$myPid")
+        } catch (_: Exception) {
+        }
+        logLine("daemon started pid=$myPid")
+
+        // Same bootstrap as the live shell: without a system Context
+        // the audio APIs and TelephonyManager cannot be reached.
+        val ctx: Context? = try {
+            ShellWorkarounds.apply()
+            val shellContext = FakeShellContext.get()
+            if (shellContext.baseContext == null) {
+                logLine("daemon no system context: ${ShellWorkarounds.lastDetail}")
+                cleanupOnExit()
+                return
+            }
+            shellContext
+        } catch (t: Throwable) {
+            logLine("daemon bootstrap failed: ${t.javaClass.simpleName}: ${t.message}")
+            cleanupOnExit()
+            return
+        }
+
+        val tm = try {
+            ctx?.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        } catch (_: Exception) {
+            null
+        }
+        val am = try {
+            ctx?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        } catch (_: Exception) {
+            null
+        }
+        if (tm == null && am == null) {
+            logLine("daemon no telephony/audio service, exiting")
+            cleanupOnExit()
+            return
+        }
+
+        var simUnavailableLogged = false
+        var dumpsysUnavailableLogged = false
+        var lastHeartbeatMs = 0L
+        var lastDumpsysMs = 0L
+        var engine: ShellAudioEngine? = null
+        var recMode = 0
+        var recFile: File? = null
+        var recPfd: ParcelFileDescriptor? = null
+        var recStartedAt = 0L
+        var nextRetryAtMs = 0L
+
+        fun writeHeartbeat(state: String) {
+            try {
+                val f = File(HB_FILE)
+                f.writeText("pid=$myPid hb=${System.currentTimeMillis()} state=$state\n")
+                worldReadable(f)
+            } catch (_: Exception) {
+            }
+            lastHeartbeatMs = System.currentTimeMillis()
+        }
+
+        fun setRecFlag(on: Boolean) {
+            try {
+                val f = File(REC_FLAG_FILE)
+                if (on) {
+                    f.writeText("pid=$myPid startedAt=$recStartedAt mode=$recMode\n")
+                    worldReadable(f)
+                } else {
+                    f.delete()
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        fun recordAllEnabled(): Boolean {
+            return try {
+                val cfg = File(CFG_FILE)
+                if (!cfg.exists()) return true
+                val text = cfg.readText()
+                !text.contains("recordAll=0")
+            } catch (_: Exception) {
+                true
+            }
+        }
+
+        fun liveLockPresent(): Boolean = File(LIVE_LOCK_FILE).exists()
+
+        fun stopRequested(): Boolean = File(STOP_FILE).exists()
+
+        /** Finalize the current recording (if any) and write its .meta. */
+        fun finalizeRecording(discard: Boolean) {
+            val eng = engine
+            val file = recFile
+            val pfd = recPfd
+            engine = null
+            recFile = null
+            recPfd = null
+            setRecFlag(false)
+            if (eng == null || file == null) return
+            val endedAt = System.currentTimeMillis()
+            val bytes = try {
+                eng.stop()
+            } catch (_: Exception) {
+                -1L
+            }
+            try {
+                pfd?.close()
+            } catch (_: Exception) {
+            }
+            if (discard) {
+                try {
+                    file.delete()
+                } catch (_: Exception) {
+                }
+                logLine("daemon discarded partial ${file.name} (live capture took over)")
+                return
+            }
+            try {
+                val meta = JSONObject().apply {
+                    put("startedAt", recStartedAt)
+                    put("endedAt", endedAt)
+                    put("mode", recMode)
+                    put("bytes", bytes)
+                }
+                val metaFile = File("$TMP_DIR/$FILE_PREFIX$recStartedAt.meta")
+                metaFile.writeText(meta.toString())
+                worldReadable(metaFile)
+            } catch (_: Exception) {
+            }
+            logLine(
+                "daemon finalized ${file.name} mode=$recMode " +
+                    "duration=${endedAt - recStartedAt}ms bytes=$bytes"
+            )
+        }
+
+        /** Start a recording for the given mode; false when it failed. */
+        fun startRecording(mode: Int, now: Long): Boolean {
+            if (liveLockPresent()) return false
+            val file = File("$TMP_DIR/$FILE_PREFIX$now.m4a")
+            val eng = ShellAudioEngine()
+            val pfd = try {
+                ParcelFileDescriptor.open(
+                    file,
+                    ParcelFileDescriptor.MODE_READ_WRITE
+                        or ParcelFileDescriptor.MODE_CREATE
+                        or ParcelFileDescriptor.MODE_TRUNCATE
+                )
+            } catch (e: Exception) {
+                logLine("daemon open temp failed: ${e.javaClass.simpleName}: ${e.message}")
+                return false
+            }
+            val rc = try {
+                eng.start(pfd, mode)
+            } catch (t: Throwable) {
+                logLine("daemon engine start threw: ${t.javaClass.simpleName}: ${t.message}")
+                -99
+            }
+            if (rc != 0) {
+                val detail = eng.stageError ?: eng.contextError
+                logLine("daemon engine start failed rc=$rc ${detail ?: ""}")
+                try {
+                    pfd.close()
+                } catch (_: Exception) {
+                }
+                try {
+                    file.delete()
+                } catch (_: Exception) {
+                }
+                return false
+            }
+            // Re-check the live lock right after starting: a live
+            // capture may have begun in the milliseconds between the
+            // check above and the engine start.
+            if (liveLockPresent()) {
+                try {
+                    eng.stop()
+                } catch (_: Exception) {
+                }
+                try {
+                    pfd.close()
+                } catch (_: Exception) {
+                }
+                try {
+                    file.delete()
+                } catch (_: Exception) {
+                }
+                logLine("daemon yielded to live capture right after start")
+                return false
+            }
+            engine = eng
+            recMode = mode
+            recFile = file
+            recPfd = pfd
+            recStartedAt = now
+            setRecFlag(true)
+            logLine("daemon recording started mode=$mode file=${file.name}")
+            return true
+        }
+
+        writeHeartbeat("idle")
+        while (true) {
+            try {
+                if (stopRequested()) {
+                    logLine("daemon stop file seen, exiting")
+                    finalizeRecording(discard = false)
+                    cleanupOnExit()
+                    return
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastHeartbeatMs >= HEARTBEAT_MS) {
+                    writeHeartbeat(if (engine != null) "recording" else "idle")
+                }
+
+                if (!recordAllEnabled()) {
+                    // Recording is off: finalize anything running and
+                    // wait. The toggle is written by the app while ADB
+                    // is up; the daemon only reads it.
+                    if (engine != null) finalizeRecording(discard = false)
+                    Thread.sleep(POLL_MS)
+                    continue
+                }
+
+                // --- call state ---
+                var simState = readSimState(tm)
+                if (simState == null) {
+                    if (!simUnavailableLogged) {
+                        logLine("daemon TelephonyManager.getCallState unavailable, trying dumpsys fallback")
+                        simUnavailableLogged = true
+                    }
+                    if (now - lastDumpsysMs >= HEARTBEAT_MS) {
+                        lastDumpsysMs = now
+                        simState = readSimStateDumpsys()
+                        if (simState == null && !dumpsysUnavailableLogged) {
+                            logLine("daemon dumpsys fallback unavailable, SIM detection off")
+                            dumpsysUnavailableLogged = true
+                        }
+                    }
+                }
+                val simActive = simState == TelephonyManager.CALL_STATE_OFFHOOK
+                val voipActive = !simActive && try {
+                    am?.mode == AudioManager.MODE_IN_COMMUNICATION
+                } catch (_: Exception) {
+                    false
+                }
+
+                if (engine != null) {
+                    // Yield to a live capture that started after us.
+                    if (liveLockPresent()) {
+                        finalizeRecording(discard = true)
+                        Thread.sleep(POLL_MS)
+                        continue
+                    }
+                    val stillActive = if (recMode == ShizukuCapture.MODE_SIM) simActive else voipActive
+                    if (!stillActive) {
+                        finalizeRecording(discard = false)
+                    }
+                } else if (now >= nextRetryAtMs) {
+                    if (simActive) {
+                        if (!startRecording(ShizukuCapture.MODE_SIM, now)) {
+                            nextRetryAtMs = now + START_RETRY_MS
+                        }
+                    } else if (voipActive) {
+                        if (!startRecording(ShizukuCapture.MODE_VOIP, now)) {
+                            nextRetryAtMs = now + START_RETRY_MS
+                        }
+                    }
+                }
+                Thread.sleep(POLL_MS)
+            } catch (t: Throwable) {
+                // Never let the daemon loop die on a transient error:
+                // log it and keep watching. A fatal bootstrap failure
+                // already exits above; this is the steady-state guard.
+                try {
+                    logLine("daemon loop error: ${t.javaClass.simpleName}: ${t.message}")
+                } catch (_: Exception) {
+                }
+                try {
+                    Thread.sleep(POLL_MS)
+                } catch (_: InterruptedException) {
+                    return
+                }
+            }
+        }
+    }
+
+    /** Remove the daemon's own files (not recordings) on exit. */
+    private fun cleanupOnExit() {
+        try {
+            File(LOCK_FILE).delete()
+        } catch (_: Exception) {
+        }
+        try {
+            File(HB_FILE).delete()
+        } catch (_: Exception) {
+        }
+        try {
+            File(REC_FLAG_FILE).delete()
+        } catch (_: Exception) {
+        }
+        try {
+            File(STOP_FILE).delete()
+        } catch (_: Exception) {
+        }
+    }
+}

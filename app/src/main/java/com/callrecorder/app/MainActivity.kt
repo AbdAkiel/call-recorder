@@ -61,10 +61,13 @@ import com.callrecorder.app.security.LockManager
 import com.callrecorder.app.shizuku.ShizukuCapture
 import com.callrecorder.app.adb.AdbDiscovery
 import com.callrecorder.app.adb.AdbShellCapture
+import com.callrecorder.app.adb.DaemonManager
 import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.update.UpdateChecker
 import com.callrecorder.app.update.UpdateInfo
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 // ---------- App palette (dark, world-class recorder look) ----------
@@ -111,11 +114,37 @@ class MainActivity : FragmentActivity() {
     // no second app needed. Refreshed on every resume like Shizuku.
     private val adbStatusState = mutableStateOf(AdbShellCapture.STATUS_NOT_PAIRED)
 
+    // Persistent recorder daemon status (1.4.0): running / not
+    // running / unknown, plus the last heartbeat timestamp. Read
+    // from the daemon's world-readable heartbeat file — no ADB
+    // needed — so the Settings page can show it even with Wi-Fi off.
+    private val daemonStatusState =
+        mutableStateOf(DaemonManager.DaemonStatus(DaemonManager.DaemonState.UNKNOWN, 0L))
+
+    // Set by AppRoot: reloads the recordings list on the UI thread.
+    // refreshAdbStatus() calls it after fetching daemon recordings,
+    // so a recording collected while Wi-Fi was off appears as soon
+    // as the fetch finishes, not only on the next resume.
+    private var recordingsRefreshListener: (() -> Unit)? = null
+
     override fun onResume() {
         super.onResume()
         voipEnabledState.value = isVoipServiceEnabled()
         refreshShizukuStatus()
         refreshAdbStatus()
+        refreshDaemonStatus()
+    }
+
+    /** Refresh the daemon status row (cheap file read, worker thread). */
+    private fun refreshDaemonStatus() {
+        Thread {
+            val status = try {
+                DaemonManager.status()
+            } catch (_: Exception) {
+                DaemonManager.DaemonStatus(DaemonManager.DaemonState.UNKNOWN, 0L)
+            }
+            runOnUiThread { daemonStatusState.value = status }
+        }.start()
     }
 
     private fun refreshShizukuStatus() {
@@ -135,6 +164,11 @@ class MainActivity : FragmentActivity() {
      * record at once — this only uses the stored pairing, it never
      * asks the user anything. A connect that fails here is retried on
      * the next call attempt, and its reason is logged in Diagnostics.
+     *
+     * Once connected (1.4.0), this also keeps the persistent daemon
+     * alive — starting it when it is not running — and fetches any
+     * recordings the daemon made while Wi-Fi was off. Both are
+     * best-effort and never block the UI or throw.
      */
     private fun refreshAdbStatus() {
         Thread {
@@ -149,6 +183,22 @@ class MainActivity : FragmentActivity() {
                     if (AdbShellCapture.ensureConnected(this)) {
                         resolved = AdbShellCapture.STATUS_CONNECTED
                     }
+                } catch (_: Exception) {
+                }
+            }
+            if (resolved == AdbShellCapture.STATUS_CONNECTED) {
+                try {
+                    DaemonManager.ensureStarted(this, lock.recordAll)
+                } catch (_: Exception) {
+                }
+                try {
+                    DaemonManager.fetchRecordings(this)
+                    runOnUiThread { recordingsRefreshListener?.invoke() }
+                } catch (_: Exception) {
+                }
+                try {
+                    val daemonStatus = DaemonManager.status()
+                    runOnUiThread { daemonStatusState.value = daemonStatus }
                 } catch (_: Exception) {
                 }
             }
@@ -408,11 +458,15 @@ class MainActivity : FragmentActivity() {
         // been saved, and the user expects to see it right away.
         val lifecycleOwner = LocalLifecycleOwner.current
         DisposableEffect(lifecycleOwner) {
+            recordingsRefreshListener = { refresh() }
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) refresh()
             }
             lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                recordingsRefreshListener = null
+            }
         }
 
         fun stopPlayback() {
@@ -531,9 +585,31 @@ class MainActivity : FragmentActivity() {
             return
         }
 
+        // ---- Settings is its own page (1.4.0), opened from the gear
+        // button in the top bar; the main screen no longer carries a
+        // settings section at the bottom. ----
+        if (showSettings) {
+            SettingsScreen(
+                onBack = { showSettings = false; refresh() },
+                onCheckUpdates = { checkForUpdates(true) },
+                onShowShizukuGuide = { showShizukuGuide = true },
+                onShowAdbPairDialog = { showAdbPairDialog = true }
+            )
+        } else {
         // ---- Main screen ----
         Scaffold(
             containerColor = Bg,
+            // Telegram is a floating action button now (1.4.0), not a
+            // static button — same destination and icon.
+            floatingActionButton = {
+                FloatingActionButton(
+                    onClick = { openTelegram() },
+                    containerColor = AccentBlue,
+                    contentColor = Color.White
+                ) {
+                    Icon(Icons.Default.Send, stringResource(R.string.action_telegram))
+                }
+            },
             topBar = {
                 CenterAlignedTopAppBar(
                     title = {
@@ -546,11 +622,8 @@ class MainActivity : FragmentActivity() {
                         containerColor = Bg, titleContentColor = TextPrimary
                     ),
                     actions = {
-                        IconButton(onClick = { showSettings = !showSettings }) {
+                        IconButton(onClick = { showSettings = true }) {
                             Icon(Icons.Default.Settings, stringResource(R.string.action_settings), tint = TextPrimary)
-                        }
-                        IconButton(onClick = { openTelegram() }) {
-                            Icon(Icons.Default.Send, stringResource(R.string.action_telegram), tint = AccentBlue)
                         }
                     }
                 )
@@ -561,7 +634,9 @@ class MainActivity : FragmentActivity() {
             // rows below the fold with no way to reach them.
             LazyColumn(
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
+                // Room for the floating Telegram button so it never
+                // covers the last recording.
+                contentPadding = PaddingValues(bottom = 96.dp)
             ) {
                 item {
                 // Status hero card
@@ -650,45 +725,6 @@ class MainActivity : FragmentActivity() {
                         )
                         Divider(color = SurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                         SetupRow(
-                            icon = Icons.Default.Wifi,
-                            title = stringResource(R.string.setup_adb),
-                            subtitle = stringResource(
-                                when (adbStatusState.value) {
-                                    AdbShellCapture.STATUS_CONNECTED -> R.string.setup_adb_desc_connected
-                                    AdbShellCapture.STATUS_PAIRED -> R.string.setup_adb_desc_paired
-                                    else -> R.string.setup_adb_desc
-                                }
-                            ),
-                            done = adbStatusState.value == AdbShellCapture.STATUS_CONNECTED,
-                            actionLabel = stringResource(R.string.btn_adb),
-                            onAction = {
-                                if (adbStatusState.value == AdbShellCapture.STATUS_CONNECTED) {
-                                    refreshAdbStatus()
-                                } else {
-                                    showAdbPairDialog = true
-                                }
-                            }
-                        )
-                        Divider(color = SurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
-                        SetupRow(
-                            icon = Icons.Default.Hearing,
-                            title = stringResource(R.string.setup_shizuku),
-                            subtitle = stringResource(
-                                if (shizukuStatusState.value == ShizukuCapture.STATUS_READY) R.string.setup_shizuku_desc_ready
-                                else R.string.setup_shizuku_desc
-                            ),
-                            done = shizukuStatusState.value == ShizukuCapture.STATUS_READY,
-                            actionLabel = stringResource(R.string.btn_shizuku),
-                            onAction = {
-                                if (shizukuStatusState.value == ShizukuCapture.STATUS_READY) {
-                                    refreshShizukuStatus()
-                                } else {
-                                    showShizukuGuide = true
-                                }
-                            }
-                        )
-                        Divider(color = SurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
-                        SetupRow(
                             icon = Icons.Default.BatteryChargingFull,
                             title = stringResource(R.string.setup_battery),
                             subtitle = stringResource(R.string.setup_battery_desc),
@@ -698,16 +734,6 @@ class MainActivity : FragmentActivity() {
                         )
                     }
                 }
-                }
-
-                if (showSettings) {
-                    item {
-                    Spacer(Modifier.height(16.dp))
-                    SettingsPanel(
-                        onClose = { showSettings = false; refresh() },
-                        onCheckUpdates = { checkForUpdates(true) }
-                    )
-                    }
                 }
 
                 item {
@@ -771,6 +797,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+        } // end of main screen (else branch)
 
         if (showShizukuGuide) {
             AlertDialog(
@@ -834,6 +861,150 @@ class MainActivity : FragmentActivity() {
                     TextButton(onClick = { showDelete = null }) { Text(stringResource(R.string.cancel)) }
                 }
             )
+        }
+    }
+
+    /**
+     * Settings as its own full page (1.4.0): opened from the gear
+     * button in the top bar, with a back arrow. Holds everything the
+     * old bottom-of-main-screen panel held, plus the daemon, ADB and
+     * Shizuku rows that used to live in the main-screen checklist.
+     * The dialogs (pairing, Shizuku guide) stay hosted at AppRoot
+     * level and are opened through the callbacks.
+     */
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun SettingsScreen(
+        onBack: () -> Unit,
+        onCheckUpdates: () -> Unit,
+        onShowShizukuGuide: () -> Unit,
+        onShowAdbPairDialog: () -> Unit
+    ) {
+        val ctx = LocalContext.current
+        val daemonStatus = daemonStatusState.value
+        Scaffold(
+            containerColor = Bg,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            stringResource(R.string.settings_title),
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.Default.ArrowBack,
+                                stringResource(R.string.back),
+                                tint = TextPrimary
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Bg, titleContentColor = TextPrimary
+                    )
+                )
+            }
+        ) { padding ->
+            LazyColumn(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                item {
+                    // Connection rows: daemon, ADB, Shizuku.
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Surface),
+                        shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            // Daemon status row (1.4.0): the persistent
+                            // recorder that keeps working with Wi-Fi off.
+                            SetupRow(
+                                icon = if (daemonStatus.state == DaemonManager.DaemonState.RUNNING) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                                title = stringResource(R.string.daemon_title),
+                                subtitle = stringResource(
+                                    when (daemonStatus.state) {
+                                        DaemonManager.DaemonState.RUNNING -> R.string.daemon_desc_running
+                                        DaemonManager.DaemonState.NOT_RUNNING -> R.string.daemon_desc_not_running
+                                        else -> R.string.daemon_desc_unknown
+                                    }
+                                ) + if (daemonStatus.lastHeartbeatMs > 0) {
+                                    "\n" + stringResource(
+                                        R.string.daemon_last_heartbeat,
+                                        SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                                            .format(Date(daemonStatus.lastHeartbeatMs))
+                                    )
+                                } else "",
+                                done = daemonStatus.state == DaemonManager.DaemonState.RUNNING,
+                                actionLabel = stringResource(
+                                    if (daemonStatus.state == DaemonManager.DaemonState.RUNNING) R.string.daemon_stop
+                                    else R.string.daemon_start
+                                ),
+                                onAction = {
+                                    Thread {
+                                        try {
+                                            if (daemonStatus.state == DaemonManager.DaemonState.RUNNING) {
+                                                DaemonManager.stopDaemon(ctx)
+                                            } else {
+                                                DaemonManager.ensureStarted(ctx, lock.recordAll)
+                                            }
+                                        } catch (_: Exception) {
+                                        }
+                                        refreshDaemonStatus()
+                                    }.start()
+                                }
+                            )
+                            Divider(color = SurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                            SetupRow(
+                                icon = Icons.Default.Wifi,
+                                title = stringResource(R.string.setup_adb),
+                                subtitle = stringResource(
+                                    when (adbStatusState.value) {
+                                        AdbShellCapture.STATUS_CONNECTED -> R.string.setup_adb_desc_connected
+                                        AdbShellCapture.STATUS_PAIRED -> R.string.setup_adb_desc_paired
+                                        else -> R.string.setup_adb_desc
+                                    }
+                                ),
+                                done = adbStatusState.value == AdbShellCapture.STATUS_CONNECTED,
+                                actionLabel = stringResource(R.string.btn_adb),
+                                onAction = {
+                                    if (adbStatusState.value == AdbShellCapture.STATUS_CONNECTED) {
+                                        refreshAdbStatus()
+                                    } else {
+                                        onShowAdbPairDialog()
+                                    }
+                                }
+                            )
+                            Divider(color = SurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                            SetupRow(
+                                icon = Icons.Default.Hearing,
+                                title = stringResource(R.string.setup_shizuku),
+                                subtitle = stringResource(
+                                    if (shizukuStatusState.value == ShizukuCapture.STATUS_READY) R.string.setup_shizuku_desc_ready
+                                    else R.string.setup_shizuku_desc
+                                ),
+                                done = shizukuStatusState.value == ShizukuCapture.STATUS_READY,
+                                actionLabel = stringResource(R.string.btn_shizuku),
+                                onAction = {
+                                    if (shizukuStatusState.value == ShizukuCapture.STATUS_READY) {
+                                        refreshShizukuStatus()
+                                    } else {
+                                        onShowShizukuGuide()
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                item {
+                    Spacer(Modifier.height(16.dp))
+                    SettingsPanel(
+                        onClose = onBack,
+                        onCheckUpdates = onCheckUpdates
+                    )
+                }
+            }
         }
     }
 
@@ -1191,28 +1362,20 @@ class MainActivity : FragmentActivity() {
                         focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary
                     )
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            lock.excludedNumbers = excluded
-                            if (pin.length >= 4) {
-                                lock.setPin(pin)
-                                Toast.makeText(ctx, getString(R.string.toast_pin_saved), Toast.LENGTH_SHORT).show()
-                            }
-                            onClose()
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = RecordRed)
-                    ) { Text(stringResource(R.string.save)) }
-                    OutlinedButton(
-                        onClick = { openTelegram() },
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Icon(Icons.Default.Send, null, tint = AccentBlue, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.telegram_handle))
-                    }
-                }
+                // Telegram lives on the floating action button now
+                // (1.4.0), not as a static button here.
+                Button(
+                    onClick = {
+                        lock.excludedNumbers = excluded
+                        if (pin.length >= 4) {
+                            lock.setPin(pin)
+                            Toast.makeText(ctx, getString(R.string.toast_pin_saved), Toast.LENGTH_SHORT).show()
+                        }
+                        onClose()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = RecordRed)
+                ) { Text(stringResource(R.string.save)) }
                 Text(
                     stringResource(R.string.settings_voip_hint),
                     color = TextSecondary, style = MaterialTheme.typography.bodySmall

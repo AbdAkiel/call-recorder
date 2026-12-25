@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.R
 import com.callrecorder.app.adb.AdbShellCapture
+import com.callrecorder.app.adb.DaemonManager
 import com.callrecorder.app.security.CryptoManager
 import com.callrecorder.app.shizuku.ShizukuCapture
 import java.io.File
@@ -245,6 +246,22 @@ class RecordingService : Service() {
      */
     private fun startRecordingInBackground() {
         val raw = rawFile ?: run { startPending = false; stopSelf(); return }
+        // 0) Daemon (1.4.0): if the persistent daemon is already
+        // recording this call (it started while Wi-Fi was off), stand
+        // down — the daemon's file is fetched later. This is the
+        // app-side half of the no-double-recording rule; the daemon
+        // also yields to a live capture via the live lock, so a call
+        // is never recorded twice from either side.
+        if (DaemonManager.isDaemonRecording()) {
+            Diagnostics.log(this, "start", "daemon is recording this call, standing down")
+            try {
+                raw.delete()
+            } catch (_: Exception) {
+            }
+            startPending = false
+            stopSelf()
+            return
+        }
         // 1) Built-in ADB (two-sided, no external app): try only when
         // the user paired it; anything that throws falls through to
         // Shizuku, so a broken ADB attempt can never kill recording.
@@ -458,37 +475,21 @@ class RecordingService : Service() {
 
         // Encrypt immediately, delete the raw file. Only keep recordings
         // longer than 2 seconds (avoids empty files from missed calls).
+        // The save itself lives in RecordingImporter so daemon recordings
+        // fetched later take exactly the same path (same log lines, same
+        // encryption, same list). A failed import leaves the raw file in
+        // place for the orphan sweep; a discarded one is already gone.
         val raw = rawFile
-        if (raw != null && raw.exists() && duration > 2000) {
-            val crypto = CryptoManager(this)
-            val encName = RecordingRepository(this).newFileName()
-            val encFile = File(crypto.recordingsDir(), encName)
-            val rawSize = try { raw.length() } catch (_: Exception) { -1L }
-            if (crypto.encryptFile(raw, encFile)) {
-                RecordingRepository(this).add(
-                    Recording(
-                        id = UUID.randomUUID().toString(),
-                        phoneNumber = number ?: "",
-                        displayName = display,
-                        type = type,
-                        startedAt = startedAt,
-                        durationMs = duration,
-                        fileName = encName
-                    )
-                )
-                val count = try { RecordingRepository(this).loadAll().size } catch (_: Exception) { -1 }
-                Diagnostics.log(this, "stop", "saved $type recording, ${duration}ms, raw=${rawSize}B, repo=$count, source ${captureLabel()}")
+        if (raw != null) {
+            val saved = RecordingImporter.importRaw(
+                this, raw, startedAt, duration, type,
+                number ?: "", display, captureLabel()
+            )
+            if (saved) {
                 showToast(R.string.toast_rec_saved, Toast.LENGTH_SHORT)
-            } else {
-                // The old log printed "saved" even when encryption failed,
-                // which hid the real failure. Never claim a save that did
-                // not happen.
-                Diagnostics.log(this, "stop", "ENCRYPT FAILED $type recording, ${duration}ms, raw=${rawSize}B, source ${captureLabel()}")
+            } else if (raw.exists() && duration > 2000) {
                 showToast(R.string.toast_rec_failed, Toast.LENGTH_LONG)
             }
-        } else {
-            raw?.delete()
-            Diagnostics.log(this, "stop", "discarded $type recording, ${duration}ms, source ${captureLabel()}")
         }
         rawFile = null
         audioSource = 0

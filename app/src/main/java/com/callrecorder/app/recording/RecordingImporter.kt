@@ -1,0 +1,91 @@
+package com.callrecorder.app.recording
+
+import android.content.Context
+import com.callrecorder.app.Diagnostics
+import com.callrecorder.app.security.CryptoManager
+import java.io.File
+import java.util.UUID
+
+/**
+ * The one save path for a finished raw .m4a: encrypt it, add it
+ * to the repository and log the result. Used by
+ * [RecordingService] (live / Shizuku / mic captures) and by
+ * [com.callrecorder.app.adb.DaemonManager] (daemon recordings
+ * fetched later) alike, so a daemon recording ends up in the
+ * list exactly like a live one.
+ *
+ * Behaviour, kept identical to the old inline code in
+ * RecordingService: recordings of 2 s or less are discarded,
+ * an empty or missing raw file is discarded, and a failed
+ * encryption leaves the raw file in place (the orphan sweep in
+ * MainActivity recovers it later) — the log never claims a save
+ * that did not happen.
+ */
+object RecordingImporter {
+
+    /**
+     * Import [rawFile] as a recording. Returns true on success.
+     * [sourceLabel] names the capture in the diagnostics log
+     * (e.g. "adb-sim", "shizuku-sim", "MIC (1)", "daemon").
+     */
+    fun importRaw(
+        context: Context,
+        rawFile: File,
+        startedAt: Long,
+        durationMs: Long,
+        type: String,
+        phoneNumber: String,
+        displayName: String,
+        sourceLabel: String
+    ): Boolean {
+        if (!rawFile.exists() || rawFile.length() == 0L || durationMs <= 2000) {
+            try {
+                rawFile.delete()
+            } catch (_: Exception) {
+            }
+            Diagnostics.log(
+                context, "stop",
+                "discarded $type recording, ${durationMs}ms, source $sourceLabel"
+            )
+            return false
+        }
+        val crypto = CryptoManager(context)
+        val encName = RecordingRepository(context).newFileName()
+        val encFile = File(crypto.recordingsDir(), encName)
+        val rawSize = try {
+            rawFile.length()
+        } catch (_: Exception) {
+            -1L
+        }
+        if (crypto.encryptFile(rawFile, encFile)) {
+            RecordingRepository(context).add(
+                Recording(
+                    id = UUID.randomUUID().toString(),
+                    phoneNumber = phoneNumber,
+                    displayName = displayName,
+                    type = type,
+                    startedAt = startedAt,
+                    durationMs = durationMs,
+                    fileName = encName
+                )
+            )
+            val count = try {
+                RecordingRepository(context).loadAll().size
+            } catch (_: Exception) {
+                -1
+            }
+            Diagnostics.log(
+                context, "stop",
+                "saved $type recording, ${durationMs}ms, raw=${rawSize}B, " +
+                    "repo=$count, source $sourceLabel"
+            )
+            return true
+        }
+        Diagnostics.log(
+            context, "stop",
+            "ENCRYPT FAILED $type recording, ${durationMs}ms, " +
+                "raw=${rawSize}B, source $sourceLabel"
+        )
+        return false
+    }
+}

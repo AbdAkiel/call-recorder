@@ -68,6 +68,13 @@ public class ShellMain {
             if (tempFile != null) tempFile.delete();
         } catch (Exception ignored) {
         }
+        // Daemon coordination (1.4.0): the live lock tells the
+        // persistent daemon a live capture is running, so it never
+        // records the same call twice. Always removed on exit.
+        try {
+            new File("/data/local/tmp/callrec-live.lock").delete();
+        } catch (Exception ignored) {
+        }
     }
 
     public static void main(String[] args) {
@@ -118,6 +125,13 @@ public class ShellMain {
         File tempFile = null;
         ParcelFileDescriptor pfd = null;
         try {
+            // Daemon coordination (1.4.0): claim the live lock BEFORE
+            // the engine starts, so the daemon sees it and yields.
+            // cleanup() removes it on every exit path.
+            try {
+                new File("/data/local/tmp/callrec-live.lock").createNewFile();
+            } catch (Exception ignored) {
+            }
             // Seekable temp file for the muxer (see class comment).
             // /data/local/tmp is the shell user's scratch dir.
             tempFile = new File("/data/local/tmp",
