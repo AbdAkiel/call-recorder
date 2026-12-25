@@ -140,7 +140,7 @@ class MainActivity : FragmentActivity() {
         Thread {
             val status = try {
                 DaemonManager.status()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 DaemonManager.DaemonStatus(DaemonManager.DaemonState.UNKNOWN, 0L)
             }
             runOnUiThread { daemonStatusState.value = status }
@@ -151,7 +151,7 @@ class MainActivity : FragmentActivity() {
         Thread {
             val status = try {
                 ShizukuCapture.status(this)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 ShizukuCapture.STATUS_UNAVAILABLE
             }
             runOnUiThread { shizukuStatusState.value = status }
@@ -174,7 +174,7 @@ class MainActivity : FragmentActivity() {
         Thread {
             val status = try {
                 AdbShellCapture.status(this)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 AdbShellCapture.STATUS_NOT_PAIRED
             }
             var resolved = status
@@ -183,23 +183,23 @@ class MainActivity : FragmentActivity() {
                     if (AdbShellCapture.ensureConnected(this)) {
                         resolved = AdbShellCapture.STATUS_CONNECTED
                     }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }
             if (resolved == AdbShellCapture.STATUS_CONNECTED) {
                 try {
                     DaemonManager.ensureStarted(this, lock.recordAll)
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
                 try {
                     DaemonManager.fetchRecordings(this)
                     runOnUiThread { recordingsRefreshListener?.invoke() }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
                 try {
                     val daemonStatus = DaemonManager.status()
                     runOnUiThread { daemonStatusState.value = daemonStatus }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }
             val finalStatus = resolved
@@ -235,6 +235,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // First: record any future crash in the diagnostics log
+        // (1.4.1) — before anything else runs.
+        CrashHandler.install(this)
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
@@ -252,8 +255,8 @@ class MainActivity : FragmentActivity() {
                 if (recovered > 0) {
                     Diagnostics.log(this, "recover", "recovered $recovered orphaned recording(s) from failed saves")
                 }
-            } catch (e: Exception) {
-                Diagnostics.log(this, "recover", "orphan sweep failed (${e.javaClass.simpleName}: ${e.message})")
+            } catch (t: Throwable) {
+                Diagnostics.log(this, "recover", "orphan sweep failed (${t.javaClass.simpleName}: ${t.message})")
             }
         }.start()
         applySavedLanguage()
@@ -943,15 +946,51 @@ class MainActivity : FragmentActivity() {
                                 ),
                                 onAction = {
                                     Thread {
+                                        // The start outcome is told to
+                                        // the user (1.4.1): in 1.4.0 the
+                                        // button failed silently when
+                                        // Wi-Fi was off — only the log
+                                        // said "start skipped", so the
+                                        // user kept tapping it.
+                                        var result: DaemonManager.StartResult? = null
                                         try {
                                             if (daemonStatus.state == DaemonManager.DaemonState.RUNNING) {
                                                 DaemonManager.stopDaemon(ctx)
                                             } else {
-                                                DaemonManager.ensureStarted(ctx, lock.recordAll)
+                                                result = DaemonManager.ensureStarted(ctx, lock.recordAll)
                                             }
-                                        } catch (_: Exception) {
+                                        } catch (_: Throwable) {
+                                            result = DaemonManager.StartResult.FAILED
+                                        }
+                                        val started = result
+                                        if (started != null) {
+                                            runOnUiThread {
+                                                Toast.makeText(
+                                                    ctx,
+                                                    getString(
+                                                        when (started) {
+                                                            DaemonManager.StartResult.NO_ADB -> R.string.daemon_needs_wifi
+                                                            DaemonManager.StartResult.FAILED -> R.string.daemon_start_failed
+                                                            DaemonManager.StartResult.STARTED -> R.string.daemon_started
+                                                            DaemonManager.StartResult.ALREADY_RUNNING -> R.string.daemon_started
+                                                        }
+                                                    ),
+                                                    if (started == DaemonManager.StartResult.STARTED ||
+                                                        started == DaemonManager.StartResult.ALREADY_RUNNING
+                                                    ) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                                                ).show()
+                                            }
                                         }
                                         refreshDaemonStatus()
+                                        // The heartbeat appears a few
+                                        // seconds after launch; refresh
+                                        // again so the row flips to
+                                        // running without reopening
+                                        // Settings.
+                                        if (started == DaemonManager.StartResult.STARTED) {
+                                            try { Thread.sleep(4000) } catch (_: Throwable) {}
+                                            refreshDaemonStatus()
+                                        }
                                     }.start()
                                 }
                             )

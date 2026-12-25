@@ -251,7 +251,7 @@ object AdbShellCapture {
             if (ok) {
                 val host = try {
                     AdbConnectionManager.hostAddress
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     null
                 }
                 // Persist the host of every successful connect, not just
@@ -375,7 +375,7 @@ object AdbShellCapture {
         if (!ensureConnected(context)) return null
         val stream = try {
             AdbConnectionManager.openStream("shell:$cmd")
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             return null
         }
         val out = StringBuilder()
@@ -387,18 +387,18 @@ object AdbShellCapture {
                 while (reader.readLine().also { line = it } != null) {
                     out.append(line).append('\n')
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             } finally {
                 done.countDown()
             }
         }, "adb-shell-text").apply { isDaemon = true; start() }
         try {
             done.await(timeoutMs, TimeUnit.MILLISECONDS)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         try {
             stream.close()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         return out.toString()
     }
@@ -427,7 +427,7 @@ object AdbShellCapture {
         if (!ensureConnected(context)) return false
         val stream = try {
             AdbConnectionManager.openStream("shell:cat $remotePath")
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             return false
         }
         var bytes = 0L
@@ -445,18 +445,18 @@ object AdbShellCapture {
             }
             ok = bytes > 0 && (expectedSize <= 0 || bytes == expectedSize) &&
                 isMp4(localFile)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             ok = false
         } finally {
             try {
                 stream.close()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
         if (!ok) {
             try {
                 localFile.delete()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
         return ok
@@ -470,7 +470,7 @@ object AdbShellCapture {
             head.size >= 8 && head[4] == 'f'.code.toByte() &&
                 head[5] == 't'.code.toByte() && head[6] == 'y'.code.toByte() &&
                 head[7] == 'p'.code.toByte()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
@@ -528,7 +528,7 @@ object AdbShellCapture {
         val accepted: Socket? = try {
             server.soTimeout = AUDIO_SOCKET_TIMEOUT_MS
             server.accept()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
         if (accepted == null) {
@@ -545,7 +545,7 @@ object AdbShellCapture {
         // The shell prints READY once the engine is capturing, or ERR.
         val ready = try {
             readyLatch.await(SHELL_READY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
         if (!ready || !readyOk.get()) {
@@ -593,12 +593,12 @@ object AdbShellCapture {
                 flush()
             }
             stopSent = s != null
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         var phase = 1
         var done = try {
             readerDone.await(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
         val shellAliveAtStop = shellExitedAtMs == 0L
@@ -611,11 +611,11 @@ object AdbShellCapture {
             phase = 2
             try {
                 s?.close()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
             done = try {
                 readerDone.await(STOP_TIMEOUT_PHASE2_MS, TimeUnit.MILLISECONDS)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 false
             }
         }
@@ -686,7 +686,7 @@ object AdbShellCapture {
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         } finally {
             // EOF (shell exited): never leave start() waiting. Record
             // when the shell's stdout closed (1.3.7): a mid-call time
@@ -710,7 +710,7 @@ object AdbShellCapture {
                 }
                 out.flush()
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         } finally {
             // Diagnostic (1.3.7): when the audio reader hit EOF and
             // with how many bytes — a mid-call EOF with 0 bytes means
@@ -725,17 +725,17 @@ object AdbShellCapture {
     private fun cleanupSession() {
         try {
             stream?.close()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         stream = null
         try {
             audioSocket?.close()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         audioSocket = null
         try {
             serverSocket?.close()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         serverSocket = null
     }

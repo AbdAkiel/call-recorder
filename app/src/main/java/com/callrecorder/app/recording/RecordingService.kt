@@ -15,6 +15,7 @@ import android.os.Looper
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.callrecorder.app.Diagnostics
+import com.callrecorder.app.CrashHandler
 import com.callrecorder.app.R
 import com.callrecorder.app.adb.AdbShellCapture
 import com.callrecorder.app.adb.DaemonManager
@@ -97,7 +98,16 @@ class RecordingService : Service() {
                 running.number = number
                 running.type = type
                 running.display = display ?: (number ?: type)
-                running.startRecording()
+                // Guarded (1.4.1): startRecording() calls
+                // startForeground(), which can throw when the service
+                // is (re)started from the background — an uncaught
+                // throw here crashed the app on the receiver's main
+                // thread at the start of a call.
+                try {
+                    running.startRecording()
+                } catch (t: Throwable) {
+                    Diagnostics.log(context, "start", "FAILED ${t.javaClass.simpleName}: ${t.message}")
+                }
                 return
             }
             val intent = Intent(context, RecordingService::class.java).apply {
@@ -188,6 +198,7 @@ class RecordingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashHandler.install(this)
         instance = this
     }
 
@@ -203,11 +214,11 @@ class RecordingService : Service() {
                 }
                 ACTION_STOP -> stopRecording()
             }
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             // A foreground-service start can be refused (e.g. wrong service
             // type, background restrictions). Log it and stop instead of
             // crashing the whole app mid-call.
-            Diagnostics.log(this, "service", "onStartCommand FAILED ${e.javaClass.simpleName}: ${e.message}")
+            Diagnostics.log(this, "service", "onStartCommand FAILED ${t.javaClass.simpleName}: ${t.message}")
             try { stopSelf() } catch (_: Exception) {}
         }
         return START_STICKY
@@ -392,7 +403,17 @@ class RecordingService : Service() {
         currentType = type
         if (stopRequested) {
             stopRequested = false
-            stopRecordingInner()
+            // Guarded (1.4.1): this runs on the recording start
+            // worker thread, and a throw in the stop path used to be
+            // uncaught there — killing the whole app at the end of a
+            // call that ended while the start was still in progress.
+            try {
+                stopRecordingInner()
+            } catch (t: Throwable) {
+                Diagnostics.log(this, "stop", "FAILED ${t.javaClass.simpleName}: ${t.message}")
+                isRecording = false
+                try { stopSelf() } catch (_: Exception) {}
+            }
         }
     }
 
@@ -419,8 +440,8 @@ class RecordingService : Service() {
         val run = {
             try {
                 stopRecordingInner()
-            } catch (e: Exception) {
-                Diagnostics.log(this, "stop", "FAILED ${e.javaClass.simpleName}: ${e.message}")
+            } catch (t: Throwable) {
+                Diagnostics.log(this, "stop", "FAILED ${t.javaClass.simpleName}: ${t.message}")
                 isRecording = false
                 try { stopSelf() } catch (_: Exception) {}
             }

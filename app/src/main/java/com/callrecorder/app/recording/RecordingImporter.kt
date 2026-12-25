@@ -27,8 +27,38 @@ object RecordingImporter {
      * Import [rawFile] as a recording. Returns true on success.
      * [sourceLabel] names the capture in the diagnostics log
      * (e.g. "adb-sim", "shizuku-sim", "MIC (1)", "daemon").
+     *
+     * The whole import is guarded (1.4.1): an unexpected throw
+     * here used to escape to the caller — and on the recording
+     * start thread (RecordingService.finishStart) there is no
+     * catch around the stop path, so one throw killed the whole
+     * app at the end of a call. A failed import now only logs.
      */
     fun importRaw(
+        context: Context,
+        rawFile: File,
+        startedAt: Long,
+        durationMs: Long,
+        type: String,
+        phoneNumber: String,
+        displayName: String,
+        sourceLabel: String
+    ): Boolean {
+        return try {
+            importRawInner(
+                context, rawFile, startedAt, durationMs,
+                type, phoneNumber, displayName, sourceLabel
+            )
+        } catch (t: Throwable) {
+            Diagnostics.log(
+                context, "stop",
+                "import FAILED $type recording (${t.javaClass.simpleName}: ${t.message}), source $sourceLabel"
+            )
+            false
+        }
+    }
+
+    private fun importRawInner(
         context: Context,
         rawFile: File,
         startedAt: Long,

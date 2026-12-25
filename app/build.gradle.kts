@@ -24,8 +24,8 @@ android {
         applicationId = "com.callrecorder.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 25
-        versionName = "1.4.0"
+        versionCode = 26
+        versionName = "1.4.1"
     }
 
     // One fixed signing key for every build (CI decodes release.keystore from

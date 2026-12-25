@@ -54,6 +54,10 @@ object DaemonManager {
 
     enum class DaemonState { RUNNING, NOT_RUNNING, UNKNOWN }
 
+    /** Outcome of a daemon start attempt (1.4.1): the UI tells the
+     *  user which one happened instead of failing silently. */
+    enum class StartResult { ALREADY_RUNNING, STARTED, NO_ADB, FAILED }
+
     data class DaemonStatus(
         val state: DaemonState,
         /** Last heartbeat timestamp (ms), 0 when never seen. */
@@ -85,7 +89,7 @@ object DaemonManager {
             } else {
                 DaemonStatus(DaemonState.NOT_RUNNING, hb)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             DaemonStatus(DaemonState.UNKNOWN, 0L)
         }
     }
@@ -103,7 +107,7 @@ object DaemonManager {
         return try {
             if (!File(REC_FLAG_FILE).exists()) return false
             isRunning()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
@@ -112,9 +116,11 @@ object DaemonManager {
      * Start the daemon if it is not already alive. Called whenever
      * ADB is available (MainActivity resume after connect) and from
      * the manual start button in Settings. Best-effort: returns
-     * true when the launch command was issued, false when ADB is
-     * unavailable. The daemon itself logs whether it actually
-     * started; the heartbeat proves it.
+     * which outcome happened, so the UI can say it plainly instead
+     * of failing silently (1.4.1 — the 1.4.0 button only logged
+     * "start skipped" while the user kept tapping it with Wi-Fi
+     * off). The daemon itself logs whether it actually started;
+     * the heartbeat proves it.
      *
      * The launch detaches the shell process: stdio is redirected
      * and the command runs in the background, so the process is
@@ -122,12 +128,12 @@ object DaemonManager {
      * Wi-Fi going off. The app's own APK path is used as the
      * classpath (same pattern as the live capture).
      */
-    fun ensureStarted(context: Context, recordAll: Boolean): Boolean {
-        if (isRunning()) return true
+    fun ensureStarted(context: Context, recordAll: Boolean): StartResult {
+        if (isRunning()) return StartResult.ALREADY_RUNNING
         AdbConnectionManager.init(context)
         if (!AdbShellCapture.ensureConnected(context)) {
             Diagnostics.log(context, "daemon", "start skipped, no ADB connection")
-            return false
+            return StartResult.NO_ADB
         }
         // The daemon reads this while ADB is up; it defaults to
         // recording when the file is absent.
@@ -137,12 +143,12 @@ object DaemonManager {
                 "printf 'recordAll=${if (recordAll) 1 else 0}\\n' > $CFG_FILE",
                 10_000
             )
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         // Remove a stale stop file left by a previous stop.
         try {
             AdbShellCapture.runShellText(context, "rm -f $STOP_FILE", 10_000)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         val apk = context.applicationInfo.sourceDir
         // Detach: stdio redirected and the command backgrounded, so
@@ -158,10 +164,10 @@ object DaemonManager {
         val out = AdbShellCapture.runShellText(context, cmd, 10_000)
         if (out == null) {
             Diagnostics.log(context, "daemon", "start failed, shell unavailable")
-            return false
+            return StartResult.FAILED
         }
         Diagnostics.log(context, "daemon", "start issued (recordAll=$recordAll)")
-        return true
+        return StartResult.STARTED
     }
 
     /**
@@ -182,7 +188,7 @@ object DaemonManager {
         // by pid if the heartbeat is still fresh.
         try {
             Thread.sleep(10_000)
-        } catch (_: InterruptedException) {
+        } catch (_: Throwable) {
         }
         if (isRunning()) {
             val lockText = AdbShellCapture.runShellText(context, "cat $LOCK_FILE", 10_000)
@@ -222,7 +228,7 @@ object DaemonManager {
                 )
                 val meta = try {
                     metaText?.let { JSONObject(it) }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     null
                 }
                 if (meta == null) {
@@ -280,7 +286,7 @@ object DaemonManager {
                         local.copyTo(orphan, overwrite = true)
                         orphan.setLastModified(startedAt)
                         local.delete()
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                     }
                     AdbShellCapture.runShellText(context, "rm -f $remote $remote.meta", 10_000)
                     skipped++
@@ -290,7 +296,7 @@ object DaemonManager {
                     AdbShellCapture.runShellText(context, "rm -f $remote $remote.meta", 10_000)
                     skipped++
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 skipped++
             }
         }
