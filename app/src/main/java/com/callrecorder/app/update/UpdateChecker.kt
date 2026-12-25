@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import com.callrecorder.app.BuildConfig
 import com.callrecorder.app.R
 import org.json.JSONObject
@@ -106,14 +107,20 @@ object UpdateChecker {
     private fun registerReceiver(appContext: Context) {
         if (receiverRegistered) return
         receiverRegistered = true
-        appContext.registerReceiver(
+        // Android 14+ requires an exported/not-exported flag for dynamically
+        // registered receivers. This one listens for the system
+        // DownloadManager's ACTION_DOWNLOAD_COMPLETE broadcast, so it must be
+        // exported. ContextCompat applies the flag on all API levels.
+        ContextCompat.registerReceiver(
+            appContext,
             object : BroadcastReceiver() {
                 override fun onReceive(c: Context, intent: Intent) {
                     val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
                     if (id == downloadId) installDownloaded(c, id)
                 }
             },
-            IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+            IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+            ContextCompat.RECEIVER_EXPORTED
         )
     }
 
