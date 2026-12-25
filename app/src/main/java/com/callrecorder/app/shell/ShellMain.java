@@ -2,10 +2,14 @@ package com.callrecorder.app.shell;
 
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.Process;
 import com.callrecorder.app.shizuku.ShellAudioEngine;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.Socket;
 
 /**
@@ -25,18 +29,46 @@ import java.net.Socket;
  * Protocol with the app (all over stdin/stdout, plus one loopback
  * socket for the audio):
  * - The shell connects to the app's audio socket first, then starts
- *   the engine writing the encoded .m4a into it (via
- *   ParcelFileDescriptor.fromSocket).
+ *   the engine writing the encoded .m4a into a seekable temp file
+ *   in /data/local/tmp (see below).
  * - On success it prints "READY" on stdout; on failure "ERR &lt;code&gt;"
  *   and exits(1).
  * - It then blocks reading stdin: the app writes "stop" when the call
- *   ends (stdin EOF means the same). It stops the engine, prints the
- *   "DONE ..." status line, closes the socket and exits(0).
+ *   ends (stdin EOF means the same). It stops the engine, streams
+ *   the finished .m4a over the audio socket, prints the "DONE ..."
+ *   status line, closes the socket and exits(0). The temp file is
+ *   deleted before exit, so no shell-side file is left behind.
  *
- * The .m4a is streamed live; the app writes it straight into its
- * temp file, so no shell-side file is left behind.
+ * Why the temp file: MediaMuxer needs a SEEKABLE file descriptor —
+ * the MPEG-4 writer seeks back to write the moov box. The first
+ * version passed ParcelFileDescriptor.fromSocket(socket) straight
+ * into the engine, so muxer creation failed with
+ * "IllegalArgumentException: Muxer creation failed" (a socket fd
+ * fails lseek with ESPIPE). The Shizuku path never hit this because
+ * it passes a real file fd opened by the app. The MP4 is therefore
+ * written to a real file here and streamed to the app only after
+ * the engine finalizes it; the app receives the exact same bytes,
+ * just after "stop" instead of live during the call.
  */
 public class ShellMain {
+
+    private static void cleanup(
+            File tempFile, ParcelFileDescriptor pfd, Socket socket) {
+        // System.exit() skips finally blocks, so every exit path
+        // calls this explicitly before exiting.
+        try {
+            if (pfd != null) pfd.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (socket != null) socket.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (tempFile != null) tempFile.delete();
+        } catch (Exception ignored) {
+        }
+    }
 
     public static void main(String[] args) {
         // app_process starts with no Looper on the main thread, but
@@ -83,8 +115,17 @@ public class ShellMain {
         }
 
         ShellAudioEngine engine = new ShellAudioEngine();
+        File tempFile = null;
+        ParcelFileDescriptor pfd = null;
         try {
-            ParcelFileDescriptor pfd = ParcelFileDescriptor.fromSocket(socket);
+            // Seekable temp file for the muxer (see class comment).
+            // /data/local/tmp is the shell user's scratch dir.
+            tempFile = new File("/data/local/tmp",
+                    "callrec-" + Process.myPid() + "-" + System.nanoTime() + ".m4a");
+            pfd = ParcelFileDescriptor.open(tempFile,
+                    ParcelFileDescriptor.MODE_READ_WRITE
+                            | ParcelFileDescriptor.MODE_CREATE
+                            | ParcelFileDescriptor.MODE_TRUNCATE);
             int rc = engine.start(pfd, mode);
             if (rc != 0) {
                 // Include the bootstrap detail (e.g. why no system
@@ -96,7 +137,9 @@ public class ShellMain {
                 if (detail == null) detail = engine.getStageError();
                 System.out.println("ERR " + rc + (detail != null ? " " + detail : ""));
                 System.out.flush();
+                cleanup(tempFile, pfd, socket);
                 System.exit(1);
+                return;
             }
             System.out.println("READY");
             System.out.flush();
@@ -109,6 +152,22 @@ public class ShellMain {
             }
 
             long bytes = engine.stop();
+            // The muxer has released the file; close our descriptor
+            // before reading the finished file back.
+            try {
+                pfd.close();
+            } catch (Exception ignored) {
+            }
+            pfd = null;
+            // Stream the finished .m4a to the app over the audio
+            // socket; the app's reader gets EOF when we close it.
+            OutputStream out = socket.getOutputStream();
+            FileInputStream fis = new FileInputStream(tempFile);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = fis.read(buf)) >= 0) out.write(buf, 0, n);
+            out.flush();
+            fis.close();
             System.out.println("DONE bytes=" + bytes + " " + engine.statusLine());
             System.out.flush();
         } catch (Throwable t) {
@@ -121,13 +180,11 @@ public class ShellMain {
                 engine.stop();
             } catch (Exception ignored) {
             }
+            cleanup(tempFile, pfd, socket);
             System.exit(1);
-        } finally {
-            try {
-                socket.close();
-            } catch (Exception ignored) {
-            }
+            return;
         }
+        cleanup(tempFile, pfd, socket);
         System.exit(0);
     }
 }
