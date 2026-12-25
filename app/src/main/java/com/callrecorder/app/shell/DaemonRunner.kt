@@ -5,6 +5,7 @@ import android.media.AudioManager
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.telephony.TelephonyManager
+import com.callrecorder.app.adb.DaemonFlags
 import com.callrecorder.app.shizuku.FakeShellContext
 import com.callrecorder.app.shizuku.ShellAudioEngine
 import com.callrecorder.app.shizuku.ShellWorkarounds
@@ -28,9 +29,17 @@ import org.json.JSONObject
  *   active). If getCallState() throws (permission), it falls back
  *   to parsing `dumpsys telephony.registry` output, and if that
  *   fails too SIM detection is off (logged) while VoIP detection
- *   keeps working.
- * - VoIP calls: AudioManager mode == MODE_IN_COMMUNICATION, with
- *   no SIM call active.
+ *   keeps working. RINGING alone never starts a recording, and a
+ *   recording stops within ~2 s of the state leaving OFFHOOK.
+ * - VoIP calls: ONLY while the app confirms a real VoIP call is
+ *   active — the app's AccessibilityService refreshes the
+ *   `callrec-voip-active` flag (see DaemonFlags) every ~2 s while
+ *   a VoIP call screen is present, and the daemon also requires
+ *   AudioManager.mode == MODE_IN_COMMUNICATION. The mode alone
+ *   must never trigger a recording (1.4.2): it is also set by
+ *   voice notes and messages and lingers after calls, which is why
+ *   1.4.0 recorded conversations with no call present. If the
+ *   flag is stale or missing, no VoIP recording happens.
  *
  * A recording goes to a seekable temp file in /data/local/tmp and
  * is finalized as callrec-daemon-<startedAt>.m4a with a .meta
@@ -45,8 +54,15 @@ import org.json.JSONObject
  * file exists, checks it again right after starting the
  * engine, and yields (stops and discards its partial file) if
  * it appears mid-call — so a call is never recorded twice.
- * The app, in turn, stands down when the daemon is recording
- * (see DaemonManager.isDaemonRecording).
+ * The same rule covers the app's own captures (mic fallback
+ * included): while the app is recording it refreshes the
+ * `callrec-app-recording` flag (see DaemonFlags) every ~2 s,
+ * and the daemon never starts while that flag is fresh and
+ * yields if it appears mid-call. The app, in turn, stands down
+ * when the daemon is recording (see DaemonManager.isDaemonRecording)
+ * and re-checks that before falling back to the mic, so the
+ * daemon's two-sided recording wins over the mic when it is
+ * already running.
  *
  * Liveness is visible without ADB: the heartbeat file and the
  * recording flag are world-readable, so the app can check them
@@ -170,6 +186,13 @@ object DaemonRunner {
             File(LOCK_FILE).writeText("$myPid")
         } catch (_: Exception) {
         }
+        // Pre-create the flag files world-writable and empty (1.4.2):
+        // the app cannot create files in /data/local/tmp, but it can
+        // write a 0666 file the daemon made. The VoIP flag is how the
+        // app tells the daemon a real VoIP call is active; the
+        // app-recording flag is how the app tells it not to start.
+        DaemonFlags.ensureTmpFlagFile(DaemonFlags.VOIP_FLAG_NAME)
+        DaemonFlags.ensureTmpFlagFile(DaemonFlags.APP_REC_FLAG_NAME)
         logLine("daemon started pid=$myPid")
 
         // Same bootstrap as the live shell: without a system Context
@@ -259,6 +282,8 @@ object DaemonRunner {
             val eng = engine
             val file = recFile
             val pfd = recPfd
+            val mode = recMode
+            val started = recStartedAt
             engine = null
             recFile = null
             recPfd = null
@@ -284,25 +309,45 @@ object DaemonRunner {
             }
             try {
                 val meta = JSONObject().apply {
-                    put("startedAt", recStartedAt)
+                    put("startedAt", started)
                     put("endedAt", endedAt)
-                    put("mode", recMode)
+                    put("mode", mode)
                     put("bytes", bytes)
                 }
-                val metaFile = File("$TMP_DIR/$FILE_PREFIX$recStartedAt.meta")
+                val metaFile = File("$TMP_DIR/$FILE_PREFIX$started.meta")
                 metaFile.writeText(meta.toString())
                 worldReadable(metaFile)
             } catch (_: Exception) {
             }
+            // Transition log (1.4.2): proves in the next diagnostics
+            // log that the daemon only records during real calls.
+            val kind = if (mode == ShizukuCapture.MODE_VOIP) "voip" else "sim"
             logLine(
-                "daemon finalized ${file.name} mode=$recMode " +
-                    "duration=${endedAt - recStartedAt}ms bytes=$bytes"
+                "daemon $kind call ended duration=${endedAt - started}ms bytes=$bytes"
+            )
+            logLine(
+                "daemon finalized ${file.name} mode=$mode " +
+                    "duration=${endedAt - started}ms bytes=$bytes"
             )
         }
 
-        /** Start a recording for the given mode; false when it failed. */
-        fun startRecording(mode: Int, now: Long): Boolean {
-            if (liveLockPresent()) return false
+        /** True when the app itself is currently capturing (mic, live
+         *  ADB or Shizuku): it refreshes this flag every ~2 s while
+         *  recording. The daemon must not start a second recording
+         *  of the same call, and yields if the flag appears mid-call. */
+        fun appRecordingActive(): Boolean {
+            return try {
+                DaemonFlags.readFlag(DaemonFlags.APP_REC_FLAG_NAME) != null
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        /** Start a recording for the given mode; false when it failed.
+         *  [trigger] names what proved a call is active right now
+         *  (logged, so the next diagnostics log shows the trigger). */
+        fun startRecording(mode: Int, now: Long, trigger: String): Boolean {
+            if (liveLockPresent() || appRecordingActive()) return false
             val file = File("$TMP_DIR/$FILE_PREFIX$now.m4a")
             val eng = ShellAudioEngine()
             val pfd = try {
@@ -337,8 +382,9 @@ object DaemonRunner {
             }
             // Re-check the live lock right after starting: a live
             // capture may have begun in the milliseconds between the
-            // check above and the engine start.
-            if (liveLockPresent()) {
+            // check above and the engine start. Same for the app's
+            // own capture flag.
+            if (liveLockPresent() || appRecordingActive()) {
                 try {
                     eng.stop()
                 } catch (_: Exception) {
@@ -360,6 +406,8 @@ object DaemonRunner {
             recPfd = pfd
             recStartedAt = now
             setRecFlag(true)
+            val kind = if (mode == ShizukuCapture.MODE_VOIP) "voip" else "sim"
+            logLine("daemon $kind call started ($trigger) file=${file.name}")
             logLine("daemon recording started mode=$mode file=${file.name}")
             return true
         }
@@ -388,13 +436,21 @@ object DaemonRunner {
                 }
 
                 // --- call state ---
+                // SIM (strict): OFFHOOK only. RINGING never starts a
+                // recording, and the recording stops within ~2 s of
+                // the state leaving OFFHOOK. When TelephonyManager
+                // is unavailable the dumpsys fallback is polled every
+                // 2 s while recording (so the stop stays prompt) and
+                // every 10 s while idle; the old 30 s cadence could
+                // have kept recording 30 s past the end of a call.
                 var simState = readSimState(tm)
                 if (simState == null) {
                     if (!simUnavailableLogged) {
                         logLine("daemon TelephonyManager.getCallState unavailable, trying dumpsys fallback")
                         simUnavailableLogged = true
                     }
-                    if (now - lastDumpsysMs >= HEARTBEAT_MS) {
+                    val dumpsysIntervalMs = if (engine != null) POLL_MS else 10_000L
+                    if (now - lastDumpsysMs >= dumpsysIntervalMs) {
                         lastDumpsysMs = now
                         simState = readSimStateDumpsys()
                         if (simState == null && !dumpsysUnavailableLogged) {
@@ -404,15 +460,28 @@ object DaemonRunner {
                     }
                 }
                 val simActive = simState == TelephonyManager.CALL_STATE_OFFHOOK
-                val voipActive = !simActive && try {
+                // VoIP (1.4.2): the app's AccessibilityService refreshes
+                // the flag every ~2 s while a real VoIP call screen is
+                // present. The flag alone is not enough — the audio
+                // mode must also be IN_COMMUNICATION — and the mode
+                // alone is never enough: voice notes and messages set
+                // it too, and it lingers after calls.
+                val voipFlag = try {
+                    DaemonFlags.readFlag(DaemonFlags.VOIP_FLAG_NAME)
+                } catch (_: Throwable) {
+                    null
+                }
+                val voipActive = !simActive && voipFlag != null && try {
                     am?.mode == AudioManager.MODE_IN_COMMUNICATION
                 } catch (_: Exception) {
                     false
                 }
 
                 if (engine != null) {
-                    // Yield to a live capture that started after us.
-                    if (liveLockPresent()) {
+                    // Yield to a live capture that started after us,
+                    // or to the app's own capture (mic fallback): the
+                    // app has the call, so our partial file is discarded.
+                    if (liveLockPresent() || appRecordingActive()) {
                         finalizeRecording(discard = true)
                         Thread.sleep(POLL_MS)
                         continue
@@ -423,11 +492,12 @@ object DaemonRunner {
                     }
                 } else if (now >= nextRetryAtMs) {
                     if (simActive) {
-                        if (!startRecording(ShizukuCapture.MODE_SIM, now)) {
+                        if (!startRecording(ShizukuCapture.MODE_SIM, now, "sim-offhook")) {
                             nextRetryAtMs = now + START_RETRY_MS
                         }
                     } else if (voipActive) {
-                        if (!startRecording(ShizukuCapture.MODE_VOIP, now)) {
+                        val voipApp = voipFlag?.app ?: "?"
+                        if (!startRecording(ShizukuCapture.MODE_VOIP, now, "voip-flag app=$voipApp")) {
                             nextRetryAtMs = now + START_RETRY_MS
                         }
                     }

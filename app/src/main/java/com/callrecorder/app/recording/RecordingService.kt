@@ -18,6 +18,7 @@ import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.CrashHandler
 import com.callrecorder.app.R
 import com.callrecorder.app.adb.AdbShellCapture
+import com.callrecorder.app.adb.DaemonFlags
 import com.callrecorder.app.adb.DaemonManager
 import com.callrecorder.app.security.CryptoManager
 import com.callrecorder.app.shizuku.ShizukuCapture
@@ -324,6 +325,22 @@ class RecordingService : Service() {
                 "shizuku ${ShizukuCapture.modeName(mode)} threw (${t.javaClass.simpleName}: ${t.message}) — falling back to mic"
             )
         }
+        // 2b) Re-check the daemon before the mic fallback (1.4.2): the
+        // ADB attempt above takes seconds when Wi-Fi is off, and the
+        // daemon polls call state every 2 s — it has usually started
+        // the (two-sided) recording by now. Starting the mic as well
+        // would record the same call twice. If the daemon did not
+        // start, the mic is still the only option and we take it.
+        if (DaemonManager.isDaemonRecording()) {
+            Diagnostics.log(this, "start", "daemon is recording this call, standing down")
+            try {
+                raw.delete()
+            } catch (_: Exception) {
+            }
+            startPending = false
+            stopSelf()
+            return
+        }
         // 3) Mic fallback: try sources in order until one starts without
         // throwing. SIM calls try the hidden VOICE_DOWNLINK / VOICE_UPLINK
         // sources first (after VOICE_CALL): other recorder apps capture
@@ -401,6 +418,16 @@ class RecordingService : Service() {
         isRecording = true
         currentNumber = number
         currentType = type
+        // Tell the daemon the app is capturing (1.4.2): it refreshes
+        // this flag every 2 s while the recording runs, so the daemon
+        // never starts a second recording of the same call — and yields
+        // if it appears mid-call. The flag goes stale 5 s after the
+        // app stops, so a dead app cannot block the daemon for long.
+        try {
+            DaemonFlags.startAppRecordingBeacon(this) { isRecording }
+        } catch (t: Throwable) {
+            Diagnostics.log(this, "start", "beacon FAILED ${t.javaClass.simpleName}: ${t.message}")
+        }
         if (stopRequested) {
             stopRequested = false
             // Guarded (1.4.1): this runs on the recording start
@@ -493,6 +520,13 @@ class RecordingService : Service() {
         isRecording = false
         currentNumber = null
         currentType = null
+        // The app is no longer capturing: clear the beacon flag at once
+        // (the beacon thread also clears it on exit) so the daemon can
+        // record the next call without waiting for the 5 s staleness.
+        try {
+            DaemonFlags.clearAppRecordingFlag(this)
+        } catch (_: Throwable) {
+        }
 
         // Encrypt immediately, delete the raw file. Only keep recordings
         // longer than 2 seconds (avoids empty files from missed calls).

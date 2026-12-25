@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.callrecorder.app.Diagnostics
+import com.callrecorder.app.adb.DaemonFlags
 import com.callrecorder.app.recording.RecordingService
 import com.callrecorder.app.security.LockManager
 
@@ -77,11 +78,22 @@ class VoipAccessibilityService : AccessibilityService() {
             ) {
                 RecordingService.stop(this)
                 activeApp = null
+                // The call screen is gone: the daemon must stop
+                // recording too (its VoIP trigger is this flag).
+                DaemonFlags.clearVoipFlag(this)
             }
             return
         }
 
-        if (!lock.recordAll) return
+        if (!lock.recordAll) {
+            // Recording turned off mid-call: clear the flag so the
+            // daemon stops too; the daemon also reads recordAll=0.
+            if (activeApp != null) {
+                activeApp = null
+                DaemonFlags.clearVoipFlag(this)
+            }
+            return
+        }
 
         val root = rootInActiveWindow
         val inCall = root != null && nodeContainsCallKeyword(root)
@@ -89,6 +101,10 @@ class VoipAccessibilityService : AccessibilityService() {
 
         if (inCall) {
             lastSeenCallScreen = now
+            // The daemon's VoIP trigger (1.4.2): it records a VoIP
+            // call only while this flag is fresh. Refresh it on every
+            // call-screen sighting (throttled to 2 s inside).
+            DaemonFlags.refreshVoipFlag(this, appName)
             if (!RecordingService.isRecording) {
                 activeApp = appName
                 Diagnostics.log(this, "voip", "call screen detected: $appName, starting")
@@ -100,6 +116,7 @@ class VoipAccessibilityService : AccessibilityService() {
             // Call screen gone for >3s -> call ended.
             RecordingService.stop(this)
             activeApp = null
+            DaemonFlags.clearVoipFlag(this)
         }
     }
 
@@ -124,4 +141,14 @@ class VoipAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        // The service is going away: the daemon must not keep
+        // recording on a stale flag (it expires in 5 s anyway).
+        try {
+            DaemonFlags.clearVoipFlag(this)
+        } catch (_: Throwable) {
+        }
+        super.onDestroy()
+    }
 }

@@ -52,6 +52,26 @@ object DaemonManager {
     private const val PRUNE_DAYS = 7
     private const val MAX_REMOTE_FILES_PER_FETCH = 20
 
+    /**
+     * Do not issue another daemon start within this window (1.4.2):
+     * the heartbeat takes seconds to appear after a launch, so
+     * isRunning() stays false and every resume re-issued the start
+     * — 8 times in one second in the 2026-12-25 log. The
+     * single-instance lock would have rejected the duplicates
+     * anyway, but the log spam hid the real state.
+     */
+    private const val START_THROTTLE_MS = 60_000L
+    @Volatile
+    private var lastStartIssuedMs = 0L
+
+    /**
+     * Prune old daemon files at most once per process (1.4.2): the
+     * old code logged "pruned daemon files older than 7 days" on
+     * every resume after connect.
+     */
+    @Volatile
+    private var prunedThisLaunch = false
+
     enum class DaemonState { RUNNING, NOT_RUNNING, UNKNOWN }
 
     /** Outcome of a daemon start attempt (1.4.1): the UI tells the
@@ -130,9 +150,22 @@ object DaemonManager {
      */
     fun ensureStarted(context: Context, recordAll: Boolean): StartResult {
         if (isRunning()) return StartResult.ALREADY_RUNNING
+        // Throttle (1.4.2): a start was issued recently and the
+        // heartbeat has not appeared yet — do not launch another
+        // daemon. The timestamp is set before issuing (to close the
+        // race between concurrent resumes) and cleared again if the
+        // start itself fails, so a failed start can be retried at once.
+        val now = System.currentTimeMillis()
+        synchronized(this) {
+            if (now - lastStartIssuedMs < START_THROTTLE_MS) {
+                return StartResult.ALREADY_RUNNING
+            }
+            lastStartIssuedMs = now
+        }
         AdbConnectionManager.init(context)
         if (!AdbShellCapture.ensureConnected(context)) {
             Diagnostics.log(context, "daemon", "start skipped, no ADB connection")
+            synchronized(this) { lastStartIssuedMs = 0L }
             return StartResult.NO_ADB
         }
         // The daemon reads this while ADB is up; it defaults to
@@ -164,6 +197,7 @@ object DaemonManager {
         val out = AdbShellCapture.runShellText(context, cmd, 10_000)
         if (out == null) {
             Diagnostics.log(context, "daemon", "start failed, shell unavailable")
+            synchronized(this) { lastStartIssuedMs = 0L }
             return StartResult.FAILED
         }
         Diagnostics.log(context, "daemon", "start issued (recordAll=$recordAll)")
@@ -308,8 +342,11 @@ object DaemonManager {
         pullDaemonLog(context)
     }
 
-    /** Delete daemon recordings older than [PRUNE_DAYS] days. */
+    /** Delete daemon recordings older than [PRUNE_DAYS] days. Runs at
+     *  most once per process (1.4.2) — fetch runs on every resume. */
     private fun pruneOldFiles(context: Context) {
+        if (prunedThisLaunch) return
+        prunedThisLaunch = true
         val out = AdbShellCapture.runShellText(
             context,
             "find $TMP_DIR -maxdepth 1 -name '$FILE_PREFIX*.m4a' -mtime +$PRUNE_DAYS -delete " +
