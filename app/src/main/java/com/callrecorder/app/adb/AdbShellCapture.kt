@@ -56,7 +56,13 @@ object AdbShellCapture {
 
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val CONNECT_TIMEOUT_CALL_MS = 6_000
-    private const val SHELL_READY_TIMEOUT_MS = 5_000L
+    // 1.4.7: raised from 5 s — the engine's source probe adds ~2 s
+    // before READY, and the first-block wait inside start() can add
+    // up to 3 s more, so a slow probe would otherwise trip this wait
+    // and report a start timeout for a shell that was about to be
+    // ready. The mic fallback is a last resort anyway, so waiting a
+    // few seconds longer for the real capture costs nothing.
+    private const val SHELL_READY_TIMEOUT_MS = 10_000L
     private const val AUDIO_SOCKET_TIMEOUT_MS = 5_000
     // Stop waits for the shell to finalize the file and stream it back.
     // A long call's file is big and engine.stop() alone can take ~10 s
@@ -114,6 +120,18 @@ object AdbShellCapture {
      */
     @Volatile
     private var lastRecConfigs: String? = null
+
+    /**
+     * The shell's source-probe and capture-source lines (1.4.7):
+     * which audio source, if any, still carries call audio, and
+     * which plan the engine selected. Same reason as REC-CONFIGS:
+     * lastShellLine is overwritten by READY right after.
+     */
+    @Volatile
+    private var lastSourceProbe: String? = null
+
+    @Volatile
+    private var lastCaptureSource: String? = null
 
     // Active capture session (one call at a time).
     @Volatile
@@ -179,6 +197,14 @@ object AdbShellCapture {
     /** The shell's REC-CONFIGS line (1.4.6), or null when the shell
      *  has not printed one yet. */
     fun shellRecConfigs(): String? = lastRecConfigs
+
+    /** The shell's "source probe: ..." line (1.4.7), or null when the
+     *  shell has not printed one yet (VoIP mode prints none). */
+    fun shellSourceProbe(): String? = lastSourceProbe
+
+    /** The shell's "capture source selected: ..." line (1.4.7), or
+     *  null when the shell has not printed one yet. */
+    fun shellCaptureSource(): String? = lastCaptureSource
 
     /** Human-readable detail of the last failure (may be null). */
     fun lastDetail(): String? = lastDetail
@@ -547,6 +573,8 @@ object AdbShellCapture {
         lastShellLine = null
         lastDoneLine = null
         lastRecConfigs = null
+        lastSourceProbe = null
+        lastCaptureSource = null
         captureStartMs = 0L
         shellExitedAtMs = 0L
         audioEofAtMs = 0L
@@ -728,6 +756,12 @@ object AdbShellCapture {
                 if (text.startsWith("DONE")) lastDoneLine = text
                 if (text.startsWith("REC-CONFIGS ")) {
                     lastRecConfigs = text.removePrefix("REC-CONFIGS ").trim()
+                }
+                if (text.startsWith("source probe:")) {
+                    lastSourceProbe = text
+                }
+                if (text.startsWith("capture source selected:")) {
+                    lastCaptureSource = text
                 }
                 when {
                     text == "READY" -> {

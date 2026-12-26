@@ -70,6 +70,13 @@ class ShellAudioEngine {
 
         private const val SILENCE_AMPLITUDE = 3 // below -80 dBFS: silent
         private const val AAC_BITRATE_STEREO = 96_000
+
+        // Source probe (1.4.7): each candidate source is read for this
+        // long. The probe runs in parallel (all five records open at
+        // once), so the whole probe takes ~2 s instead of ~10 s
+        // sequential — a sequential probe would blow the app's READY
+        // wait and delay the recording by a whole call's opening.
+        private const val PROBE_MS = 2000L
     }
 
     /** 0 = idle, 1 = capturing, negative = last error code. */
@@ -121,6 +128,34 @@ class ShellAudioEngine {
     var peakOther = 0
         private set
 
+    /** Which capture plan start() selected (1.4.7): "UPLINK+DOWNLINK",
+     *  "VOICE_CALL", "UPLINK" or "DOWNLINK". Shown in statusLine(). */
+    @Volatile
+    var captureSource = "UPLINK+DOWNLINK"
+        private set
+
+    /** The exact "source probe: ..." line from the last start(), for
+     *  readers that cannot see the engine's stdout (daemon log tail,
+     *  Shizuku status). Null when no probe ran (VoIP mode). */
+    @Volatile
+    var probeLine: String? = null
+        private set
+
+    /** The exact "capture source selected: ..." line from the last
+     *  start(). */
+    @Volatile
+    var selectedLine: String? = null
+        private set
+
+    /** Compact probe peaks for statusLine(): "VOICE_CALL:0,UPLINK:0,..."
+     *  (no spaces — the DONE line is space-separated tokens). */
+    @Volatile
+    private var probeSummary: String? = null
+
+    /** Single-source plan (1.4.7): the AudioSource feeding BOTH
+     *  channels, or -1 for the normal uplink+downlink stereo pair. */
+    private var singleSource = -1
+
     @Volatile
     var framesDropped = 0L
         private set
@@ -169,6 +204,11 @@ class ShellAudioEngine {
         blocksSilentOther = 0
         peakOwn = 0
         peakOther = 0
+        captureSource = "UPLINK+DOWNLINK"
+        probeLine = null
+        selectedLine = null
+        probeSummary = null
+        singleSource = -1
         framesDropped = 0
         encodedBytes = 0
         framesFed = 0
@@ -212,12 +252,97 @@ class ShellAudioEngine {
         }
 
         val isSim = mode == ShizukuCapture.MODE_SIM
+        // Source probe + auto-select (1.4.7, SIM only): uplink/downlink
+        // read zeros on this phone now (1.3.7 too), with nothing else
+        // recording and no daemon running — so find which source, if
+        // any, still carries call audio for the shell user, before
+        // committing to a capture plan. The probe runs in parallel
+        // (~2 s total) so the app's READY wait is not blown.
+        if (isSim) {
+            val probe = probeSources()
+            val line = "source probe: " + probe.joinToString(" | ") { r ->
+                "${r.name} peak=${r.peak} rms=${r.rms}" +
+                    if (!r.ok) " (open failed)" else ""
+            }
+            probeLine = line
+            probeSummary = probe.joinToString(",") { "${it.name}:${it.peak}" }
+            println(line)
+            System.out.flush()
+            // Selection priority: the proven stereo pair when both
+            // sides carry sound; then VOICE_CALL (mixed call audio —
+            // both parties in one stream); then whichever single side
+            // carries sound, duplicated to both channels; else the
+            // normal pair (silent, but keeps today's behaviour and
+            // diagnostics). MIC and VOICE_COMM are diagnostic only:
+            // on their own they give the mic side, which the user
+            // already rejected as not a usable result.
+            val byName = probe.associateBy { it.name }
+            fun carries(name: String) =
+                (byName[name]?.peak ?: 0) > SILENCE_AMPLITUDE
+            var planName: String
+            when {
+                carries("UPLINK") && carries("DOWNLINK") ->
+                    planName = "UPLINK+DOWNLINK"
+                carries("VOICE_CALL") -> {
+                    planName = "VOICE_CALL"
+                    singleSource = MediaRecorder.AudioSource.VOICE_CALL
+                }
+                carries("UPLINK") -> {
+                    planName = "UPLINK"
+                    singleSource = VOICE_UPLINK
+                }
+                carries("DOWNLINK") -> {
+                    planName = "DOWNLINK"
+                    singleSource = VOICE_DOWNLINK
+                }
+                else -> planName = "UPLINK+DOWNLINK"
+            }
+            captureSource = planName
+            val peakText = if (singleSource >= 0) {
+                " peak=${byName[planName]?.peak ?: 0}"
+            } else {
+                " uplinkPeak=${byName["UPLINK"]?.peak ?: 0}" +
+                    " downlinkPeak=${byName["DOWNLINK"]?.peak ?: 0}"
+            }
+            val silentNote =
+                if (singleSource < 0 && !carries("UPLINK") && !carries("DOWNLINK")) {
+                    " (all sources silent)"
+                } else ""
+            val selLine = "capture source selected: $planName$peakText$silentNote"
+            selectedLine = selLine
+            println(selLine)
+            System.out.flush()
+        }
         try {
             if (isSim) {
-                leftRecord = openRecord(VOICE_UPLINK)
-                leftOk = leftRecord != null
-                rightRecord = openRecord(VOICE_DOWNLINK)
-                rightOk = rightRecord != null
+                if (singleSource >= 0) {
+                    // One source feeds both channels (captureLoop
+                    // copies the left samples to the right).
+                    leftRecord = openRecord(singleSource)
+                    leftOk = leftRecord != null
+                    rightRecord = null
+                    rightOk = leftOk
+                    if (!leftOk) {
+                        // The probed source would not re-open: fall
+                        // back to the normal pair instead of failing.
+                        singleSource = -1
+                        captureSource = "UPLINK+DOWNLINK"
+                        leftRecord = openRecord(VOICE_UPLINK)
+                        leftOk = leftRecord != null
+                        rightRecord = openRecord(VOICE_DOWNLINK)
+                        rightOk = rightRecord != null
+                        val fbLine = "capture source selected: " +
+                            "UPLINK+DOWNLINK (fallback: probed source re-open failed)"
+                        selectedLine = fbLine
+                        println(fbLine)
+                        System.out.flush()
+                    }
+                } else {
+                    leftRecord = openRecord(VOICE_UPLINK)
+                    leftOk = leftRecord != null
+                    rightRecord = openRecord(VOICE_DOWNLINK)
+                    rightOk = rightRecord != null
+                }
                 if (!leftOk && !rightOk) {
                     cleanupCaptures()
                     lastError = ERR_UPLINK
@@ -402,7 +527,9 @@ class ShellAudioEngine {
         return "blocks=$blocksTotal silentOwn=$blocksSilentOwn " +
             "silentOther=$blocksSilentOther dropped=$framesDropped " +
             "peakOwn=$peakOwn peakOther=$peakOther " +
-            "leftOk=$leftOk rightOk=$rightOk err=$lastError"
+            "leftOk=$leftOk rightOk=$rightOk err=$lastError" +
+            " src=$captureSource" +
+            (probeSummary?.let { " probe=$it" } ?: "")
     }
 
     /** AudioRecordingConfiguration.getClientPackageName() is @hide — it
@@ -446,6 +573,141 @@ class ShellAudioEngine {
         else -> "UNKNOWN($source)"
     }
 
+    // ---------- source probe (1.4.7) ----------
+
+    /** One probed source's result. `ok=false` means the record could
+     *  not be opened/started or a read failed; peak/rms are 0 then. */
+    private data class ProbeResult(
+        val name: String,
+        val peak: Int,
+        val rms: Int,
+        val ok: Boolean
+    )
+
+    /**
+     * Read every candidate call-audio source for [PROBE_MS] and report
+     * peak + RMS per source, in priority order (VOICE_CALL first, so
+     * if the HAL delivers a shared stream to only one opener, the
+     * preferred source wins the race).
+     *
+     * The records are opened sequentially on this thread, then read in
+     * parallel — a sequential probe would take ~10 s and blow the
+     * app's READY wait. Total time here is ~2 s. Never throws: a
+     * source that cannot be opened is reported with ok=false.
+     */
+    private fun probeSources(): List<ProbeResult> {
+        val candidates = listOf(
+            "VOICE_CALL" to MediaRecorder.AudioSource.VOICE_CALL,
+            "UPLINK" to VOICE_UPLINK,
+            "DOWNLINK" to VOICE_DOWNLINK,
+            "MIC" to MediaRecorder.AudioSource.MIC,
+            "VOICE_COMM" to MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        )
+        val results = LinkedHashMap<String, ProbeResult>()
+        val deadlineMs = System.currentTimeMillis() + PROBE_MS
+        data class Opened(val name: String, val rec: AudioRecord)
+        val opened = ArrayList<Opened>()
+        // Open in priority order first: if two sources share one HAL
+        // stream, the first opener is the one that gets the audio.
+        for ((name, source) in candidates) {
+            try {
+                val rec = openRecord(source)
+                if (rec == null) {
+                    results[name] = ProbeResult(name, 0, 0, false)
+                    continue
+                }
+                try {
+                    rec.startRecording()
+                    opened.add(Opened(name, rec))
+                } catch (_: Exception) {
+                    try {
+                        rec.release()
+                    } catch (_: Exception) {
+                    }
+                    results[name] = ProbeResult(name, 0, 0, false)
+                }
+            } catch (_: Throwable) {
+                results[name] = ProbeResult(name, 0, 0, false)
+            }
+        }
+        // Read all opened records in parallel until the deadline.
+        val threads = opened.map { (name, rec) ->
+            Thread({
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+                } catch (_: Exception) {
+                }
+                var peak = 0
+                var sumSq = 0L
+                var n = 0L
+                var readError = false
+                val buf = ShortArray(BLOCK_SAMPLES)
+                try {
+                    while (System.currentTimeMillis() < deadlineMs) {
+                        val r = try {
+                            rec.read(
+                                buf, 0, BLOCK_SAMPLES,
+                                AudioRecord.READ_BLOCKING
+                            )
+                        } catch (_: Exception) {
+                            -1
+                        }
+                        if (r < 0) {
+                            readError = true
+                            break
+                        }
+                        for (i in 0 until r) {
+                            val s = buf[i].toInt()
+                            val a = if (s < 0) -s else s
+                            if (a > peak) peak = a
+                            sumSq += s.toLong() * s
+                        }
+                        n += r
+                    }
+                } catch (_: Throwable) {
+                    readError = true
+                }
+                val rms = if (n > 0) {
+                    kotlin.math.sqrt(sumSq.toDouble() / n).toInt()
+                } else {
+                    0
+                }
+                synchronized(results) {
+                    results[name] = ProbeResult(name, peak, rms, !readError)
+                }
+            }, "probe-$name").apply { isDaemon = true; start() }
+        }
+        for (t in threads) {
+            try {
+                t.join(PROBE_MS + 1500)
+            } catch (_: Exception) {
+            }
+        }
+        // Backstop: stop every record (unblocks any thread still stuck
+        // in a read), then release.
+        for ((_, rec) in opened) {
+            try {
+                rec.stop()
+            } catch (_: Exception) {
+            }
+        }
+        for (t in threads) {
+            try {
+                t.join(500)
+            } catch (_: Exception) {
+            }
+        }
+        for ((_, rec) in opened) {
+            try {
+                rec.release()
+            } catch (_: Exception) {
+            }
+        }
+        return candidates.map { (name, _) ->
+            results[name] ?: ProbeResult(name, 0, 0, false)
+        }
+    }
+
     // ---------- capture ----------
 
     private fun captureLoop() {
@@ -460,7 +722,16 @@ class ShellAudioEngine {
         try {
             while (active.get()) {
                 val nLeft = readLeft(leftSamples)
-                val nRight = readRight(rightSamples)
+                // Single-source plan (1.4.7): one record feeds both
+                // channels — the samples are copied, not re-read.
+                val nRight = if (singleSource >= 0) {
+                    if (nLeft > 0) {
+                        leftSamples.copyInto(rightSamples, 0, 0, nLeft)
+                    }
+                    nLeft
+                } else {
+                    readRight(rightSamples)
+                }
                 if (nLeft < 0 || nRight < 0) {
                     lastError = ERR_READ
                     state = ERR_READ

@@ -429,6 +429,16 @@ class RecordingService : Service() {
                     AdbShellCapture.shellRecConfigs()?.let {
                         Diagnostics.log(this, "start", "shell active rec configs: $it")
                     }
+                    // Diagnostic (1.4.7): the shell's source probe —
+                    // which audio source, if any, still carries call
+                    // audio on this phone, and which plan the engine
+                    // selected. Null when the shell printed none.
+                    AdbShellCapture.shellSourceProbe()?.let {
+                        Diagnostics.log(this, "start", it)
+                    }
+                    AdbShellCapture.shellCaptureSource()?.let {
+                        Diagnostics.log(this, "start", it)
+                    }
                     finishStart()
                     return
                 }
