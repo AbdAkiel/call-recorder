@@ -247,7 +247,12 @@ class CryptoManager(private val context: Context) {
                 val out = ByteArray(maxBytes)
                 var produced = 0
                 val buf = ByteArray(64 * 1024)
-                var n: Int
+                // 'n' is the byte count from fis.read(buf) (bytes read, -1 at EOF).
+                // It is always overwritten by the read in the loop condition
+                // before any use in the body, but kotlinc's definite-assignment
+                // analysis rejects it here: the '&&' short-circuit means the
+                // assignment is not provably executed. Initialise to 0.
+                var n: Int = 0
                 while (produced < maxBytes && fis.read(buf).also { n = it } >= 0) {
                     val plain = cipher.update(buf, 0, n) ?: continue
                     val take = minOf(plain.size, maxBytes - produced)
