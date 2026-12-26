@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.Intent
 import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
@@ -290,6 +291,22 @@ class RecordingService : Service() {
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
+    /** AudioRecordingConfiguration.getClientPackageName() is @hide — it
+     *  exists in AOSP but not in the public SDK stubs (compileSdk 34),
+     *  so it is read by reflection. AOSP only fills it in for callers
+     *  holding MODIFY_AUDIO_ROUTING (signature|privileged — a
+     *  sideloaded app cannot hold it), so it comes back "" and is
+     *  logged as "?" then; the session id is the fallback identifier
+     *  (public API, always present). Never throws. */
+    private fun clientPackageName(c: AudioRecordingConfiguration): String {
+        return try {
+            val m = AudioRecordingConfiguration::class.java.getMethod("getClientPackageName")
+            (m.invoke(c) as? String)?.takeIf { it.isNotEmpty() } ?: "?"
+        } catch (_: Throwable) {
+            "?"
+        }
+    }
+
     /** Active recording configurations (API 29+), formatted for the
      *  diagnostics log: package + audio source per config, or
      *  "none". Needs MODIFY_AUDIO_SETTINGS (declared) to see other
@@ -302,7 +319,7 @@ class RecordingService : Service() {
             val configs = am.activeRecordingConfigurations
             if (configs.isEmpty()) return "none"
             "n=${configs.size} " + configs.joinToString(" ") { c ->
-                "[pkg=${c.clientPackageName} src=${sourceName(c.clientAudioSource)} silenced=${c.isClientSilenced}]"
+                "[pkg=${clientPackageName(c)} src=${sourceName(c.clientAudioSource)} silenced=${c.isClientSilenced} session=${c.clientAudioSessionId}]"
             }
         } catch (t: Throwable) {
             "error ${t.javaClass.simpleName}: ${t.message}"
