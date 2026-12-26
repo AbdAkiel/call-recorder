@@ -1,6 +1,8 @@
 package com.callrecorder.app.shizuku
 
+import android.content.Context
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -190,6 +192,22 @@ class ShellAudioEngine {
             lastError = ERR_NO_CONTEXT
             state = ERR_NO_CONTEXT
             return ERR_NO_CONTEXT
+        }
+
+        // Diagnostic (1.4.6): who else is recording RIGHT NOW, before
+        // our records open. 1.3.7 is silent on this phone too, so the
+        // holder is in the device state — Samsung's built-in
+        // recorder is the prime suspect. Printed to stdout so the
+        // app's drain thread logs it (live path) and the daemon log
+        // carries it (daemon path — same engine). The shell may only
+        // see its own configs without MODIFY_AUDIO_SETTINGS; the
+        // app-side call in RecordingService is authoritative.
+        try {
+            val am = FakeShellContext.get()
+                .getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            println("REC-CONFIGS ${formatRecordingConfigs(am)}")
+            System.out.flush()
+        } catch (_: Throwable) {
         }
 
         val isSim = mode == ShizukuCapture.MODE_SIM
@@ -384,6 +402,31 @@ class ShellAudioEngine {
             "silentOther=$blocksSilentOther dropped=$framesDropped " +
             "peakOwn=$peakOwn peakOther=$peakOther " +
             "leftOk=$leftOk rightOk=$rightOk err=$lastError"
+    }
+
+    /** Active recording configurations (API 29+), formatted for the
+     *  shell's REC-CONFIGS stdout line. Never throws. */
+    private fun formatRecordingConfigs(am: AudioManager?): String {
+        if (am == null) return "n/a (no AudioManager)"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "n/a (api<29)"
+        return try {
+            val configs = am.activeRecordingConfigurations
+            if (configs.isEmpty()) return "none"
+            "n=${configs.size} " + configs.joinToString(" ") { c ->
+                "[pkg=${c.clientPackageName} src=${recSourceName(c.clientAudioSource)} silenced=${c.isClientSilenced}]"
+            }
+        } catch (t: Throwable) {
+            "error ${t.javaClass.simpleName}: ${t.message}"
+        }
+    }
+
+    private fun recSourceName(source: Int): String = when (source) {
+        MediaRecorder.AudioSource.VOICE_CALL -> "VOICE_CALL"
+        VOICE_DOWNLINK -> "VOICE_DOWNLINK"
+        VOICE_UPLINK -> "VOICE_UPLINK"
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
+        MediaRecorder.AudioSource.MIC -> "MIC"
+        else -> "UNKNOWN($source)"
     }
 
     // ---------- capture ----------

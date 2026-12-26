@@ -106,6 +106,15 @@ object AdbShellCapture {
     @Volatile
     private var lastDoneLine: String? = null
 
+    /**
+     * The shell's REC-CONFIGS line (1.4.6): the active recording
+     * configurations the shell saw at engine start, before its own
+     * records opened. Stored separately because lastShellLine is
+     * overwritten by READY right after.
+     */
+    @Volatile
+    private var lastRecConfigs: String? = null
+
     // Active capture session (one call at a time).
     @Volatile
     private var stream: AdbStream? = null
@@ -166,6 +175,10 @@ object AdbShellCapture {
      *  [shellStatus] in the stop log: shellStatus is usually still
      *  "READY" at that point. */
     fun shellDoneLine(): String? = lastDoneLine
+
+    /** The shell's REC-CONFIGS line (1.4.6), or null when the shell
+     *  has not printed one yet. */
+    fun shellRecConfigs(): String? = lastRecConfigs
 
     /** Human-readable detail of the last failure (may be null). */
     fun lastDetail(): String? = lastDetail
@@ -533,6 +546,7 @@ object AdbShellCapture {
         readerDone = CountDownLatch(1)
         lastShellLine = null
         lastDoneLine = null
+        lastRecConfigs = null
         captureStartMs = 0L
         shellExitedAtMs = 0L
         audioEofAtMs = 0L
@@ -712,6 +726,9 @@ object AdbShellCapture {
                 if (text.isEmpty()) continue
                 lastShellLine = text
                 if (text.startsWith("DONE")) lastDoneLine = text
+                if (text.startsWith("REC-CONFIGS ")) {
+                    lastRecConfigs = text.removePrefix("REC-CONFIGS ").trim()
+                }
                 when {
                     text == "READY" -> {
                         readyOk.set(true)

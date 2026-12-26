@@ -9,6 +9,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -250,43 +251,40 @@ class CryptoManager(private val context: Context) {
 
     /**
      * Decrypt only the first [maxBytes] of plaintext from [input]
-     * (1.4.4 round-trip check). The GCM tag is only verified at
-     * doFinal, which a truncated decrypt never reaches — so this
-     * cannot prove integrity — but it DOES prove the streaming
-     * encrypt wrote the right IV/ciphertext: a broken encrypt
-     * (wrong IV, wrong cipher init, swapped chunks) decrypts to
-     * garbage instead of the raw prefix. Returns null on any
-     * failure. Reads in 64 KB chunks; never holds the whole file.
+     * (1.4.4 round-trip check). Returns null on any failure.
+     *
+     * (1.4.6) The old implementation streamed with cipher.update()
+     * and never called doFinal() — it cannot, the GCM tag is at the
+     * end of the file. That always returned an empty array: the
+     * cipher is Keystore-backed, and a Keystore-backed GCM cipher
+     * releases NO output from update() — everything comes from
+     * doFinal(). Proven on-device: the full decrypt works
+     * (self-test fullOk=true) while the prefix decrypt returned
+     * 0 bytes (prefixLen=0, decLen=0). So decrypt the whole file
+     * through the proven [decryptFile] path into a cache temp file,
+     * read the first maxBytes, delete it. Memory stays bounded
+     * (decryptFile streams in 64 KB chunks); the temp file is
+     * deleted in the finally block. The check now also proves the
+     * whole file decrypts (doFinal verifies the GCM tag), which the
+     * old prefix check could not.
      */
     fun decryptPrefix(input: File, maxBytes: Int): ByteArray? {
         return try {
-            FileInputStream(input).use { fis ->
-                val iv = ByteArray(IV_SIZE)
-                var read = 0
-                while (read < IV_SIZE) {
-                    val n = fis.read(iv, read, IV_SIZE - read)
-                    if (n < 0) return null
-                    read += n
+            val tmp = File(context.cacheDir, "decrypt-prefix-${UUID.randomUUID()}.tmp")
+            try {
+                if (!decryptFile(input, tmp)) return null
+                FileInputStream(tmp).use { fis ->
+                    val buf = ByteArray(maxBytes)
+                    var read = 0
+                    while (read < maxBytes) {
+                        val n = fis.read(buf, read, maxBytes - read)
+                        if (n < 0) break
+                        read += n
+                    }
+                    buf.copyOf(read)
                 }
-                val cipher = Cipher.getInstance(TRANSFORMATION).apply {
-                    init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_BITS, iv))
-                }
-                val out = ByteArray(maxBytes)
-                var produced = 0
-                val buf = ByteArray(64 * 1024)
-                // 'n' is the byte count from fis.read(buf) (bytes read, -1 at EOF).
-                // It is always overwritten by the read in the loop condition
-                // before any use in the body, but kotlinc's definite-assignment
-                // analysis rejects it here: the '&&' short-circuit means the
-                // assignment is not provably executed. Initialise to 0.
-                var n: Int = 0
-                while (produced < maxBytes && fis.read(buf).also { n = it } >= 0) {
-                    val plain = cipher.update(buf, 0, n) ?: continue
-                    val take = minOf(plain.size, maxBytes - produced)
-                    plain.copyInto(out, produced, 0, take)
-                    produced += take
-                }
-                out.copyOf(produced)
+            } finally {
+                try { tmp.delete() } catch (_: Exception) {}
             }
         } catch (_: Exception) {
             null

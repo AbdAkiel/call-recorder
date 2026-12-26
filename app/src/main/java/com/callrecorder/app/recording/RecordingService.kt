@@ -1,12 +1,15 @@
 package com.callrecorder.app.recording
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.Intent
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
@@ -14,6 +17,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.CrashHandler
 import com.callrecorder.app.R
@@ -225,20 +229,88 @@ class RecordingService : Service() {
         return START_STICKY
     }
 
-    private fun startRecording() {
+    /**
+     * Promote the service to the foreground. Explicit microphone
+     * type first — the manifest used to declare
+     * "microphone|phoneCall", but the phoneCall type is reserved
+     * for the default dialer app, so startForeground() threw for
+     * us and crashed the app on every call.
+     *
+     * (1.4.6) The microphone type also throws SecurityException
+     * when the service is (re)started while the app is
+     * backgrounded: RECORD_AUDIO is a while-in-use permission, so
+     * its app-op is not active then (log 2026-12-26 02:38:45) —
+     * and that call's recording was lost. The capture itself runs
+     * in the shell (UID 2000), so the app's foreground type does
+     * not affect the audio: fall back to the dataSync type
+     * (declared in the manifest alongside microphone) and keep
+     * recording. A typeless startForeground is the last resort.
+     * Nothing here throws to the caller.
+     */
+    private fun startForegroundSafe() {
         createChannel()
-        // Explicit microphone type. The manifest used to declare
-        // "microphone|phoneCall", but the phoneCall type is reserved for
-        // the default dialer app — startForeground() threw for us and
-        // crashed the app on every call.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIF_ID, buildNotification(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(NOTIF_ID, buildNotification())
+            try {
+                startForeground(
+                    NOTIF_ID, buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+                return
+            } catch (t: Throwable) {
+                Diagnostics.log(
+                    this, "start",
+                    "fgs microphone type denied (${t.javaClass.simpleName}), " +
+                        "using dataSync type (recordAudioGranted=${isRecordAudioGranted()})"
+                )
+                try {
+                    startForeground(
+                        NOTIF_ID, buildNotification(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                    return
+                } catch (t2: Throwable) {
+                    Diagnostics.log(
+                        this, "start",
+                        "fgs dataSync fallback failed (${t2.javaClass.simpleName}: ${t2.message}), trying typeless foreground"
+                    )
+                }
+            }
         }
+        try {
+            startForeground(NOTIF_ID, buildNotification())
+        } catch (t: Throwable) {
+            Diagnostics.log(
+                this, "start",
+                "fgs typeless fallback failed (${t.javaClass.simpleName}: ${t.message})"
+            )
+        }
+    }
+
+    private fun isRecordAudioGranted(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /** Active recording configurations (API 29+), formatted for the
+     *  diagnostics log: package + audio source per config, or
+     *  "none". Needs MODIFY_AUDIO_SETTINGS (declared) to see other
+     *  apps' configs. Never throws. */
+    private fun activeRecordingConfigsLine(context: Context): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "n/a (api<29)"
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return "n/a (no AudioManager)"
+            val configs = am.activeRecordingConfigurations
+            if (configs.isEmpty()) return "none"
+            "n=${configs.size} " + configs.joinToString(" ") { c ->
+                "[pkg=${c.clientPackageName} src=${sourceName(c.clientAudioSource)} silenced=${c.isClientSilenced}]"
+            }
+        } catch (t: Throwable) {
+            "error ${t.javaClass.simpleName}: ${t.message}"
+        }
+    }
+
+    private fun startRecording() {
+        startForegroundSafe()
         startedAt = System.currentTimeMillis()
         rawFile = File(CryptoManager(this).tempDir(), UUID.randomUUID().toString() + ".m4a")
         startPending = true
@@ -312,6 +384,21 @@ class RecordingService : Service() {
             )
         } catch (_: Throwable) {
         }
+        // Diagnostic (1.4.6): who else is recording RIGHT NOW, before
+        // our shell opens its records. 1.3.7 is silent on this phone
+        // too, so the holder is in the device state, not our code —
+        // Samsung's built-in recorder is the prime suspect. The app
+        // holds MODIFY_AUDIO_SETTINGS, so this returns every app's
+        // configs, not just our own. appMicOpen proves the app
+        // itself holds no recorder at this point (the mic fallback
+        // only runs after both shell paths fail).
+        try {
+            Diagnostics.log(
+                this, "start",
+                "active rec configs at live start: ${activeRecordingConfigsLine(this)} (appMicOpen=${recorder != null})"
+            )
+        } catch (_: Throwable) {
+        }
         // 1) Built-in ADB (two-sided, no external app): try only when
         // the user paired it; anything that throws falls through to
         // Shizuku, so a broken ADB attempt can never kill recording.
@@ -322,6 +409,9 @@ class RecordingService : Service() {
                     adbCapture = true
                     captureMode = AdbShellCapture.modeName(result.mode)
                     Diagnostics.log(this, "start", "recording $type call, source $captureMode (two-sided, built-in ADB)")
+                    AdbShellCapture.shellRecConfigs()?.let {
+                        Diagnostics.log(this, "start", "shell active rec configs: $it")
+                    }
                     finishStart()
                     return
                 }
