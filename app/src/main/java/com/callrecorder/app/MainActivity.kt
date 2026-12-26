@@ -191,6 +191,14 @@ class MainActivity : FragmentActivity() {
                 }
             }
             if (resolved == AdbShellCapture.STATUS_CONNECTED) {
+                // 1.4.5: kill orphan daemons (stale processes whose
+                // pid is not in the lock file) before starting a
+                // fresh one, so no invisible daemon survives into
+                // the next call holding the audio sources.
+                try {
+                    DaemonManager.killOrphanDaemons(this)
+                } catch (_: Throwable) {
+                }
                 try {
                     DaemonManager.ensureStarted(this, lock.recordAll)
                 } catch (_: Throwable) {
@@ -970,7 +978,8 @@ class MainActivity : FragmentActivity() {
                                             if (daemonStatus.state != DaemonManager.DaemonState.NOT_RUNNING) {
                                                 stopResult = DaemonManager.stopDaemon(ctx)
                                                 if (stopResult == DaemonManager.StopResult.STOPPED ||
-                                                    stopResult == DaemonManager.StopResult.STOP_REQUESTED
+                                                    stopResult == DaemonManager.StopResult.STOP_REQUESTED ||
+                                                    stopResult == DaemonManager.StopResult.NO_ADB
                                                 ) {
                                                     // The stop must
                                                     // stick: a stop
@@ -980,11 +989,22 @@ class MainActivity : FragmentActivity() {
                                                     // (1.4.4). The
                                                     // Start button
                                                     // re-enables it.
+                                                    // 1.4.5: NO_ADB
+                                                    // counts too —
+                                                    // the user asked
+                                                    // it to stop, so
+                                                    // the next connect
+                                                    // must not restart
+                                                    // it behind his back.
                                                     DaemonManager.setEnabled(ctx, false)
                                                 }
                                             } else {
                                                 DaemonManager.setEnabled(ctx, true)
-                                                startResult = DaemonManager.ensureStarted(ctx, lock.recordAll)
+                                                // 1.4.5: force=true — a manual Start must
+                                                // actually start the daemon, not hit the
+                                                // 60 s auto-start throttle and return
+                                                // ALREADY_RUNNING without launching.
+                                                startResult = DaemonManager.ensureStarted(ctx, lock.recordAll, force = true)
                                             }
                                         } catch (_: Throwable) {
                                             startResult = DaemonManager.StartResult.FAILED
@@ -1021,9 +1041,19 @@ class MainActivity : FragmentActivity() {
                                         // seconds after launch; refresh
                                         // again so the row flips to
                                         // running without reopening
-                                        // Settings.
+                                        // Settings. 1.4.5: do the same
+                                        // after a Stop, so the row
+                                        // settles on the true state
+                                        // (and the button flips back to
+                                        // Start) instead of keeping a
+                                        // stale one.
                                         if (started == DaemonManager.StartResult.STARTED) {
                                             try { Thread.sleep(4000) } catch (_: Throwable) {}
+                                            refreshDaemonStatus()
+                                        } else if (stopped == DaemonManager.StopResult.STOPPED ||
+                                            stopped == DaemonManager.StopResult.STOP_REQUESTED
+                                        ) {
+                                            try { Thread.sleep(2000) } catch (_: Throwable) {}
                                             refreshDaemonStatus()
                                         }
                                     }.start()

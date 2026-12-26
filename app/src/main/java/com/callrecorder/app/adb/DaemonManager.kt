@@ -103,7 +103,11 @@ object DaemonManager {
         val pid: Long,
         val recording: Boolean,
         /** Last heartbeat timestamp (ms), 0 when unreadable. */
-        val heartbeatMs: Long
+        val heartbeatMs: Long,
+        /** Every DaemonMain process found by the /proc scan (1.4.5):
+         *  the lock-file pid alone can miss a stale daemon, so the
+         *  probe reports all of them. */
+        val daemonPids: List<Long> = emptyList()
     )
 
     // The user can stop the daemon from Settings (1.4.4): a stop
@@ -179,20 +183,39 @@ object DaemonManager {
     fun probeDaemon(context: Context): DaemonProbe? {
         return try {
             if (AdbShellCapture.status(context) != AdbShellCapture.STATUS_CONNECTED) return null
+            // 1.4.5: the lock-file pid is NOT the whole truth. A
+            // daemon started by an earlier version — or a second
+            // instance from the 8-in-one-second starts of 1.4.1 —
+            // can be alive while its pid is not in the lock file,
+            // so the old probe reported pid=0 while a daemon held
+            // the audio sources. Scan /proc for EVERY process whose
+            // cmdline is our DaemonMain. The [M] trick keeps grep
+            // from matching its own argv (and the probe shell's own
+            // cmdline, which contains this command text): the
+            // pattern matches "DaemonMain" but the literal text in
+            // the command is "Daemon[M]ain". $$ / $PPID are excluded
+            // too, so the probe shell itself is never reported.
             val out = AdbShellCapture.runShellText(
                 context,
-                "pid=$(cat $LOCK_FILE 2>/dev/null); alive=0; " +
-                    "if [ -n \"\$pid\" ] && [ -d /proc/\$pid ] && tr '\\0' ' ' < /proc/\$pid/cmdline 2>/dev/null | grep -q DaemonMain; then alive=1; fi; " +
+                "pids=$(for d in /proc/[0-9]*; do pid=\${d#/proc/}; " +
+                    "if [ \"\$pid\" = \"\$\$\" ] || [ \"\$pid\" = \"\$PPID\" ]; then continue; fi; " +
+                    "if grep -q 'com.callrecorder.app.shell.Daemon[M]ain' \$d/cmdline 2>/dev/null; then echo -n \"\$pid \"; fi; done); " +
+                    "lockpid=$(cat $LOCK_FILE 2>/dev/null); alive=0; " +
+                    "if [ -n \"\$lockpid\" ] && [ -d /proc/\$lockpid ] && grep -q 'com.callrecorder.app.shell.Daemon[M]ain' /proc/\$lockpid/cmdline 2>/dev/null; then alive=1; fi; " +
+                    "if [ -n \"\$pids\" ]; then alive=1; fi; " +
                     "rec=0; [ -f $REC_FLAG_FILE ] && rec=1; " +
                     "hb=$(cat $HB_FILE 2>/dev/null); " +
-                    "echo \"daemon-probe alive=\$alive lockpid=\$pid rec=\$rec hb=\$hb\"",
+                    "echo \"daemon-probe alive=\$alive lockpid=\$lockpid rec=\$rec hb=\$hb pids=\$pids\"",
                 15_000
             ) ?: return null
             val alive = Regex("alive=(\\d)").find(out)?.groupValues?.get(1) == "1"
             val pid = Regex("lockpid=(\\d+)").find(out)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
             val rec = Regex("rec=(\\d)").find(out)?.groupValues?.get(1) == "1"
             val hb = Regex("hb=(\\d+)").find(out)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-            DaemonProbe(alive, pid, rec, hb)
+            val pidsText = Regex("pids=([0-9 ]*)").find(out)?.groupValues?.get(1) ?: ""
+            val pids = pidsText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                .mapNotNull { it.toLongOrNull() }
+            DaemonProbe(alive, pid, rec, hb, pids)
         } catch (_: Throwable) {
             null
         }
@@ -270,7 +293,7 @@ object DaemonManager {
      * Wi-Fi going off. The app's own APK path is used as the
      * classpath (same pattern as the live capture).
      */
-    fun ensureStarted(context: Context, recordAll: Boolean): StartResult {
+    fun ensureStarted(context: Context, recordAll: Boolean, force: Boolean = false): StartResult {
         // The user stopped the daemon from Settings (1.4.4): do not
         // auto-start it again on the next ADB connect. The Start
         // button re-enables it first.
@@ -281,18 +304,42 @@ object DaemonManager {
         // daemon. The timestamp is set before issuing (to close the
         // race between concurrent resumes) and cleared again if the
         // start itself fails, so a failed start can be retried at once.
+        // A MANUAL Start (force=true, the Settings button) bypasses
+        // the throttle (1.4.5): the user pressed the button, so the
+        // daemon must actually start. The old code returned
+        // ALREADY_RUNNING here without launching anything, so after
+        // a Stop the Start button did nothing for up to 60 s and
+        // looked dead (2026-12-26 report).
         val now = System.currentTimeMillis()
-        synchronized(this) {
-            if (now - lastStartIssuedMs < START_THROTTLE_MS) {
-                return StartResult.ALREADY_RUNNING
+        if (!force) {
+            synchronized(this) {
+                if (now - lastStartIssuedMs < START_THROTTLE_MS) {
+                    return StartResult.ALREADY_RUNNING
+                }
+                lastStartIssuedMs = now
             }
-            lastStartIssuedMs = now
+        } else {
+            synchronized(this) { lastStartIssuedMs = now }
         }
         AdbConnectionManager.init(context)
         if (!AdbShellCapture.ensureConnected(context)) {
             Diagnostics.log(context, "daemon", "start skipped, no ADB connection")
             synchronized(this) { lastStartIssuedMs = 0L }
             return StartResult.NO_ADB
+        }
+        // Authoritative alive check (1.4.5): the file-based
+        // isRunning() above can be blind under SELinux, and the
+        // lock-file pid can miss an orphan daemon — ask the shell
+        // for every DaemonMain process before launching another.
+        // A duplicate daemon would hold the audio sources and
+        // silence the live capture.
+        try {
+            val probe = probeDaemon(context)
+            if (probe != null && probe.processAlive) {
+                Diagnostics.log(context, "daemon", "start skipped, daemon already running (pids=${probe.daemonPids})")
+                return StartResult.ALREADY_RUNNING
+            }
+        } catch (_: Throwable) {
         }
         // The daemon reads this while ADB is up; it defaults to
         // recording when the file is absent.
@@ -396,17 +443,22 @@ object DaemonManager {
             }
             i++
         }
-        // Still alive: kill by pid — but only after the shell
-        // confirms the pid is really our daemon (cmdline check),
-        // so a recycled pid is never killed. Then poll again.
-        val pid = before?.pid ?: probeDaemon(context)?.pid ?: 0L
-        if (pid > 0) {
+        // Still alive: kill EVERY DaemonMain process (1.4.5) — not
+        // just the lock-file pid. A stale daemon from an earlier
+        // version (or a second instance from the 8-in-one-second
+        // starts) can be alive while its pid is not in the lock
+        // file, so killing only the lock pid left it holding the
+        // audio sources. Each pid is re-checked by cmdline before
+        // the kill, so a recycled pid is never killed. Then poll again.
+        val pids = probeDaemon(context)?.daemonPids.orEmpty()
+        if (pids.isNotEmpty()) {
+            val pidList = pids.joinToString(" ")
             AdbShellCapture.runShellText(
                 context,
-                "if [ -d /proc/$pid ] && tr '\\0' ' ' < /proc/$pid/cmdline 2>/dev/null | grep -q DaemonMain; then kill $pid; echo killed; else echo not-daemon; fi",
+                "for p in $pidList; do if [ -d /proc/\$p ] && grep -q 'com.callrecorder.app.shell.Daemon[M]ain' /proc/\$p/cmdline 2>/dev/null; then kill \$p; fi; done; echo killed",
                 10_000
             )
-            Diagnostics.log(context, "daemon", "stop fallback: killed pid=$pid")
+            Diagnostics.log(context, "daemon", "stop fallback: killed ${pids.size} daemon process(es) pids=$pidList")
             var j = 0
             while (j < 5) {
                 try {
@@ -430,8 +482,43 @@ object DaemonManager {
             Diagnostics.log(context, "daemon", "stop verified: process gone")
             return StopResult.STOPPED
         }
-        Diagnostics.log(context, "daemon", "stop FAILED: daemon still alive pid=${after.pid}")
+        Diagnostics.log(context, "daemon", "stop FAILED: daemon still alive pids=${after.daemonPids} lockpid=${after.pid}")
         return StopResult.FAILED
+    }
+
+    /**
+     * Kill daemon processes whose pid is NOT the lock-file pid
+     * (1.4.5): orphans from earlier versions (before the verified
+     * stop existed) or second instances from the 8-in-one-second
+     * starts. The legitimate daemon — the one whose pid is in the
+     * lock file — is left alone. When there is no lock file at all
+     * (lockpid=0), every DaemonMain process is an orphan: a running
+     * daemon always writes its lock file at startup. Runs on app
+     * start when ADB is available (MainActivity resume after
+     * connect) and before a manual Start, so a stale daemon can
+     * never survive into the next call and hold the audio sources
+     * while the probe reports pid=0. Returns how many were killed.
+     */
+    fun killOrphanDaemons(context: Context): Int {
+        return try {
+            if (AdbShellCapture.status(context) != AdbShellCapture.STATUS_CONNECTED) return 0
+            val probe = probeDaemon(context) ?: return 0
+            val orphans = probe.daemonPids.filter { it != probe.pid }
+            if (orphans.isEmpty()) return 0
+            val pidList = orphans.joinToString(" ")
+            AdbShellCapture.runShellText(
+                context,
+                "for p in $pidList; do if [ -d /proc/\$p ] && grep -q 'com.callrecorder.app.shell.Daemon[M]ain' /proc/\$p/cmdline 2>/dev/null; then kill \$p; fi; done; echo killed",
+                10_000
+            )
+            val after = probeDaemon(context)
+            val remaining = after?.daemonPids.orEmpty().filter { it != probe.pid }
+            val killed = orphans.size - remaining.size
+            Diagnostics.log(context, "daemon", "killed $killed orphan daemon process(es) (pids=$pidList, remaining=${remaining.size}, lockpid=${probe.pid})")
+            killed
+        } catch (_: Throwable) {
+            0
+        }
     }
 
     /**

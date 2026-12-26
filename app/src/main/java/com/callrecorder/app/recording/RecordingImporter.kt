@@ -3,6 +3,7 @@ package com.callrecorder.app.recording
 import android.content.Context
 import com.callrecorder.app.Diagnostics
 import com.callrecorder.app.security.CryptoManager
+import com.callrecorder.app.security.firstDiffIndex
 import java.io.File
 import java.util.UUID
 
@@ -92,23 +93,42 @@ object RecordingImporter {
         // compare it with the decrypted prefix of the stored file.
         // The 1.4.2 streaming encrypt was never proven on-device;
         // a mismatch names it as the cause in the next log.
+        // 1.4.5: read the prefix fully — a single read() is not
+        // guaranteed to fill the buffer, and a short prefix would
+        // fail the round-trip check even with correct crypto.
         val rawPrefix: ByteArray? = try {
             val buf = ByteArray(64 * 1024)
             java.io.FileInputStream(rawFile).use { fis ->
-                val n = fis.read(buf)
-                if (n < 0) byteArrayOf() else buf.copyOf(n)
+                var read = 0
+                while (read < buf.size) {
+                    val n = fis.read(buf, read, buf.size - read)
+                    if (n < 0) break
+                    read += n
+                }
+                if (read <= 0) byteArrayOf() else buf.copyOf(read)
             }
         } catch (_: Exception) {
             null
         }
+        // 1.4.5: prove the streaming crypto on a known input once
+        // per process (see CryptoManager.verifyStreamingRoundTrip).
+        crypto.verifyStreamingRoundTrip()
         if (crypto.encryptFile(rawFile, encFile)) {
             try {
                 val decrypted = crypto.decryptPrefix(encFile, 64 * 1024)
                 val ok = rawPrefix != null && decrypted != null &&
                     decrypted.contentEquals(rawPrefix)
+                // 1.4.5: name HOW it mismatches — lengths and the
+                // first differing byte. A length shortfall points at
+                // the streaming chunking; a diff at offset 0 at the
+                // IV/key; a diff later at a chunk boundary.
+                val firstDiff = if (rawPrefix != null && decrypted != null) {
+                    firstDiffIndex(rawPrefix, decrypted)
+                } else -1
                 Diagnostics.log(
                     context, "save",
-                    "decrypt round-trip prefix ${if (ok) "OK" else "MISMATCH"} for $encName"
+                    "decrypt round-trip prefix ${if (ok) "OK" else "MISMATCH"} for $encName " +
+                        "(rawLen=${rawPrefix?.size ?: -1} decLen=${decrypted?.size ?: -1} firstDiff=$firstDiff)"
                 )
             } catch (_: Exception) {
             }

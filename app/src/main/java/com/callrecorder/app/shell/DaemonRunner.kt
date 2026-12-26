@@ -161,6 +161,37 @@ object DaemonRunner {
         }
     }
 
+    /**
+     * Pids of other DaemonMain processes (excluding this one), by
+     * scanning /proc cmdlines directly (1.4.5). The lock file alone
+     * cannot see them: when several daemons raced past the lock
+     * check at startup (8 starts in one second, 1.4.1 log), only
+     * the last writer's pid ended up in the lock file and the
+     * others kept running invisible — holding the audio sources
+     * while the app's probe reported pid=0. A second instance must
+     * never start at all.
+     */
+    private fun otherDaemonPids(): List<Long> {
+        val self = Process.myPid().toLong()
+        val out = ArrayList<Long>()
+        return try {
+            val proc = File("/proc")
+            val entries = proc.listFiles() ?: return out
+            for (e in entries) {
+                val pid = e.name.toLongOrNull() ?: continue
+                if (pid == self) continue
+                try {
+                    val text = String(File(e, "cmdline").readBytes(), Charsets.UTF_8)
+                    if (text.contains("com.callrecorder.app.shell.DaemonMain")) out.add(pid)
+                } catch (_: Exception) {
+                }
+            }
+            out
+        } catch (_: Exception) {
+            out
+        }
+    }
+
     /** Current call state, or null when it cannot be read. */
     private fun readSimState(tm: TelephonyManager?): Int? {
         if (tm == null) return null
@@ -201,6 +232,14 @@ object DaemonRunner {
     fun run() {
         if (anotherDaemonAlive()) {
             logLine("daemon already running, exiting")
+            return
+        }
+        // 1.4.5: also refuse when another DaemonMain process exists
+        // even without a lock file (see otherDaemonPids) — the lock
+        // check alone let duplicates start.
+        val others = otherDaemonPids()
+        if (others.isNotEmpty()) {
+            logLine("another daemon already running (pids=$others), exiting")
             return
         }
         val myPid = Process.myPid()

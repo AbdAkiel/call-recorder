@@ -9,6 +9,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -23,6 +24,18 @@ private const val ALIAS = "call_recorder_key"
 private const val TRANSFORMATION = "AES/GCM/NoPadding"
 private const val IV_SIZE = 12
 private const val TAG_BITS = 128
+
+// Streaming self-test guard (1.4.5): run once per process.
+private val streamingSelfTestDone = AtomicBoolean(false)
+
+/** First index where two arrays differ; -1 when identical; the
+ *  common length when one is a prefix of the other. Shared with
+ *  the round-trip check in RecordingImporter. */
+internal fun firstDiffIndex(a: ByteArray, b: ByteArray): Int {
+    val n = minOf(a.size, b.size)
+    for (i in 0 until n) if (a[i] != b[i]) return i
+    return if (a.size == b.size) -1 else n
+}
 
 /**
  * AES-256-GCM, key lives in the Android Keystore (never in code, never in a file).
@@ -44,13 +57,27 @@ class CryptoManager(private val context: Context) {
     private fun getOrCreateKey(): SecretKey {
         try {
             val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-            (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey?.let { return it }
+            val entry = ks.getEntry(ALIAS, null)
+            if (entry == null) {
+                // No key yet (first use): generate one.
+                return generateKey()
+            }
+            val key = (entry as? KeyStore.SecretKeyEntry)?.secretKey
+            if (key != null) return key
+            // 1.4.5: an entry exists but it is not a usable secret
+            // key. The old code fell through to generateKey() here
+            // with no log and no delete — a silent key replacement
+            // between an encrypt and a decrypt would make every
+            // stored file undecryptable (and the round-trip check
+            // fail) with nothing in the log naming it. Say so.
+            Diagnostics.log(context, "crypto", "keystore entry unusable (${entry.javaClass.simpleName}), deleting and regenerating key")
+            deleteKeyEntry()
+            return generateKey()
         } catch (e: Exception) {
             Diagnostics.log(context, "crypto", "keystore read failed (${e.javaClass.simpleName}: ${e.message}), deleting entry and regenerating key")
             deleteKeyEntry()
             return generateKey()
         }
-        return generateKey()
     }
 
     private fun generateKey(): SecretKey {
@@ -263,6 +290,50 @@ class CryptoManager(private val context: Context) {
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * Streaming self-test (1.4.5): encrypt a known 200 KB pattern
+     * with the streaming file path and decrypt it back (prefix +
+     * full file), once per process. The 1.4.4 round-trip check
+     * failed on-device with code that reads correct — this names
+     * whether the streaming crypto itself is broken (self-test
+     * fails) or only the import path is (self-test passes, real
+     * check fails). Logs the result with lengths + first-diff.
+     */
+    fun verifyStreamingRoundTrip(): Boolean {
+        if (!streamingSelfTestDone.compareAndSet(false, true)) return true
+        val size = 200_000
+        val pattern = ByteArray(size) { i -> ((i * 31 + 7) and 0xFF).toByte() }
+        val raw = File(context.cacheDir, "crypto-selftest.raw")
+        val enc = File(context.cacheDir, "crypto-selftest.enc")
+        val dec = File(context.cacheDir, "crypto-selftest.dec")
+        return try {
+            FileOutputStream(raw).use { it.write(pattern) }
+            if (!encryptFile(raw, enc)) {
+                Diagnostics.log(context, "crypto", "self-test: streaming round-trip FAIL (encrypt failed)")
+                return false
+            }
+            val prefix = decryptPrefix(enc, 64 * 1024)
+            val prefixOk = prefix != null && prefix.contentEquals(pattern.copyOf(64 * 1024))
+            val prefixDiff = if (prefix != null) firstDiffIndex(prefix, pattern.copyOf(64 * 1024)) else -1
+            val fullOk = decryptFile(enc, dec) && dec.exists() &&
+                dec.length() == size.toLong() && dec.readBytes().contentEquals(pattern)
+            val ok = prefixOk && fullOk
+            Diagnostics.log(
+                context, "crypto",
+                "self-test: streaming round-trip ${if (ok) "OK" else "FAIL"} " +
+                    "(prefixOk=$prefixOk prefixLen=${prefix?.size ?: -1} firstDiff=$prefixDiff fullOk=$fullOk)"
+            )
+            ok
+        } catch (e: Exception) {
+            Diagnostics.log(context, "crypto", "self-test: streaming round-trip FAIL (${e.javaClass.simpleName}: ${e.message})")
+            false
+        } finally {
+            try { raw.delete() } catch (_: Exception) {}
+            try { enc.delete() } catch (_: Exception) {}
+            try { dec.delete() } catch (_: Exception) {}
         }
     }
 

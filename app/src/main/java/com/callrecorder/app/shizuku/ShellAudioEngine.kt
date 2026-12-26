@@ -107,6 +107,17 @@ class ShellAudioEngine {
     var blocksSilentOther = 0L
         private set
 
+    /** Loudest sample seen per channel over the whole capture
+     *  (1.4.5 diagnostic): 0 the whole way means the sources
+     *  returned zeros from the start, not that the call went quiet. */
+    @Volatile
+    var peakOwn = 0
+        private set
+
+    @Volatile
+    var peakOther = 0
+        private set
+
     @Volatile
     var framesDropped = 0L
         private set
@@ -153,6 +164,8 @@ class ShellAudioEngine {
         blocksTotal = 0
         blocksSilentOwn = 0
         blocksSilentOther = 0
+        peakOwn = 0
+        peakOther = 0
         framesDropped = 0
         encodedBytes = 0
         framesFed = 0
@@ -369,6 +382,7 @@ class ShellAudioEngine {
     fun statusLine(): String {
         return "blocks=$blocksTotal silentOwn=$blocksSilentOwn " +
             "silentOther=$blocksSilentOther dropped=$framesDropped " +
+            "peakOwn=$peakOwn peakOther=$peakOther " +
             "leftOk=$leftOk rightOk=$rightOk err=$lastError"
     }
 
@@ -396,8 +410,12 @@ class ShellAudioEngine {
                 // Short reads are zero-filled: the channels stay aligned.
                 if (nLeft < BLOCK_SAMPLES) leftSamples.fill(0, nLeft, BLOCK_SAMPLES)
                 if (nRight < BLOCK_SAMPLES) rightSamples.fill(0, nRight, BLOCK_SAMPLES)
-                if (isSilent(leftSamples)) blocksSilentOwn++
-                if (isSilent(rightSamples)) blocksSilentOther++
+                val peakL = peak(leftSamples)
+                val peakR = peak(rightSamples)
+                if (peakL < SILENCE_AMPLITUDE) blocksSilentOwn++
+                if (peakR < SILENCE_AMPLITUDE) blocksSilentOther++
+                if (peakL > peakOwn) peakOwn = peakL
+                if (peakR > peakOther) peakOther = peakR
                 blocksTotal++
                 interleave(leftSamples, rightSamples, stereo)
                 if (!queue.offer(stereo.copyOf(), 100, TimeUnit.MILLISECONDS)) {
@@ -451,14 +469,13 @@ class ShellAudioEngine {
         }
     }
 
-    private fun isSilent(samples: ShortArray): Boolean {
-        var peak = 0
+    private fun peak(samples: ShortArray): Int {
+        var p = 0
         for (s in samples) {
             val a = if (s < 0) -s.toInt() else s.toInt()
-            if (a > peak) peak = a
-            if (peak >= SILENCE_AMPLITUDE) return false
+            if (a > p) p = a
         }
-        return true
+        return p
     }
 
     /** Stereo interleave: left = own voice, right = other party. */
